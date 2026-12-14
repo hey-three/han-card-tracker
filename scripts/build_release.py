@@ -89,7 +89,7 @@ def archive_bundle(bundle: Path, version: str, flavor: str, sevenzip: Path | Non
     Raises:
         ValueError: 压缩包超过GitHub单资产限制。
     """
-    for name in ('README.md', 'README.en.md', 'LICENSE', 'SUPPORT.md'):
+    for name in ('README.md', 'LICENSE', 'SUPPORT.md'):
         shutil.copy2(ROOT/name, bundle/name)
     shutil.copytree(ROOT/'docs', bundle/'docs', dirs_exist_ok=True)
     shutil.copytree(ROOT/'images', bundle/'images', dirs_exist_ok=True)

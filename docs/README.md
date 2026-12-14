@@ -18,7 +18,7 @@
 | V4.3.3的方案与实施范围 | [V4.3.3实施记录](V4.3.3实施记录.md) | 自动底牌区域与本地功能汇总 |
 | 维护文档、仓库简介、Topics与发布 | [维护与发布](维护与发布.md) | 文档与公开元信息 |
 
-[更新记录](../CHANGELOG.md) · [贡献指南](../CONTRIBUTING.md) · [开发约束](../AGENTS.md) · [English introduction](../README.en.md)
+[更新记录](../CHANGELOG.md) · [贡献指南](../CONTRIBUTING.md) · [开发约束](../AGENTS.md)
 
 ## 维护原则
 

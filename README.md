@@ -1,6 +1,6 @@
 # Han 记牌器 · 斗地主记牌器 / Dou Dizhu Card Tracker
 
-[English](README.en.md) · [使用指南](docs/使用指南.md) · [文档目录](docs/README.md) · [问题反馈](https://github.com/hey-three/han-card-tracker/issues) · [模型训练仓库](https://github.com/hey-three/yolo-for-han-card-tracker) · [❤ 赞赏支持](SUPPORT.md)
+[使用指南](docs/使用指南.md) · [文档目录](docs/README.md) · [问题反馈](https://github.com/hey-three/han-card-tracker/issues) · [模型训练仓库](https://github.com/hey-three/yolo-for-han-card-tracker) · [❤ 赞赏支持](SUPPORT.md)
 
 **Han Card Tracker 是 Windows 桌面的开源斗地主记牌器。** 使用 YOLO 扑克牌目标检测识别游戏窗口，统计本家初始手牌以外尚未打出的牌，并显示上家、本家、下家的出牌历史。项目使用 Python、PySide6 和 PyTorch，支持 CPU/CUDA 推理及自动布局、手动布局。
 

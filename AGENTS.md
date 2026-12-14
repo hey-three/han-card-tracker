@@ -4,12 +4,12 @@
 
 ## 1. 先读与文档职责
 
-- [文档目录](docs/README.md)是入口，README中英文负责项目介绍与上手，不重复详细契约。
-- 使用指南先讲EXE操作与常用设置，再讲简明源码安装；未提供的新版EXE明确标为待发布。当前界面图使用images/interface1.png（上下）、interface2.png（左右）和settings.png；更新图片时同步README中英文及指南引用。
+- [文档目录](docs/README.md)是入口，README负责项目介绍与上手，不重复详细契约。
+- 使用指南先讲EXE操作与常用设置，再讲简明源码安装；未提供的新版EXE明确标为待发布。当前界面图使用images/interface1.png（上下）、interface2.png（左右）和settings.png；更新图片时同步README及指南引用。
 - [架构](docs/架构与数据流.md)、[记牌规则](docs/斗地主记牌设计说明.md)、[自动布局](docs/自动布局设计说明.md)、[拼图](docs/拼图自适应与检测方式.md)是当前实现说明。
 - [设计决策](docs/设计决策.md)保留长期取舍，[排查与验证](docs/排查与验证.md)区分真实证据/未测项，[CHANGELOG](CHANGELOG.md)记版本变化；不通过层叠“以上废弃”维护当前规则。
 - [配置参考](docs/配置参考.md)、[模型训练](docs/模型训练与拼图约定.md)、[维护与发布](docs/维护与发布.md)随对应变更同步。
-- 仓库赞赏按钮由.github/FUNDING.yml的custom链接指向SUPPORT.md；桌面程序设置页也从images/QR.png展示微信/支付宝二维码。更新入口或图片时同步中英文README和维护文档，不自动改写收款二维码。
+- 仓库赞赏按钮由.github/FUNDING.yml的custom链接指向SUPPORT.md；桌面程序设置页也从images/QR.png展示微信/支付宝二维码。更新入口或图片时同步README和维护文档，不自动改写收款二维码。
 
 ## 2. 编码要求
 
@@ -99,6 +99,6 @@
 - 回归：python -X faulthandler -B -m unittest discover -s tests -v；doctest见排查文档。常规测试不加载真实模型，Qt offscreen；配置测试仅tests/.tmp，主动销毁窗口/DeferredDelete防跨测试遗留事件。原生窗口、截图和DPI测试另以windows平台执行。
 - 模型、真实截图、GPU/静态后端、打包与Android需分别验收；不要把单测、真实spawn测试或静态图调用说成完整实战。依赖锁定环境与既有本机验证环境不同。
 - 通常不提交个人配置与权重替换。本次用户明确授权：以E盘最新版本整理、完整回归后上传V4.3.3并合并main，config/config.yaml与yolo/weights的模型/配置/目录调整也一并上传，取代此前仅本地及排除项约定。
-- 诊断、日志、tmp参考图、tests/.tmp、games_images、布局参考图、本地编辑器及导出工作区/机器校验缓存仍不提交，也不因清理文档删除用户现有材料。二维码使用原images/QR.png，README中英文直接展示并保留SUPPORT.md入口。
+- 诊断、日志、tmp参考图、tests/.tmp、games_images、布局参考图、本地编辑器及导出工作区/机器校验缓存仍不提交，也不因清理文档删除用户现有材料。二维码使用原images/QR.png，README直接展示并保留SUPPORT.md入口。
 - 保留诊断按局目录、可配置磁盘额度及8帧/64MiB内存与压力自动恢复。本家出牌补扣仍已撤回，首扣缺张原因保持待查。
 - 模型导出在所选PT同目录，加载提示独立于busy与请求回执。InferenceWorker.is_loading_model/model_loading_changed只服务提示，启动及所有模型/设备请求完成前保持；普通布局提示开关不隐藏加载，故障优先。
