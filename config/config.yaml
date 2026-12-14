@@ -1,9 +1,9 @@
 always_on_top: true
 big_joker_shown: 🃏
-current_layout: 自动布局 · MuMu欢乐斗地主
+current_layout: 欢乐斗地主
 debug_mode: false
 detect_interval_sec: 0.25
-device_choice: cuda
+device_choice: cpu
 frame_length: 3
 little_joker_shown: 🃟
 reset_time: 2.0
@@ -45,7 +45,7 @@ window_layouts:
     mode: auto
 yolo_confidence_threshold: 0.6
 yolo_iou_threshold: 0.45
-yolo_model_name: yolov11s960
+yolo_model_name: 11s768
 yolo_to_card_mapping:
   A: A
   J: J
@@ -63,7 +63,7 @@ yolo_to_card_mapping:
   three: '3'
   two: '2'
 show_layout_status: true
-packed_inference: false
+packed_inference: true
 full_diagnostics: false
 diagnostic_disk_gib: 2.1
 panel_arrangement: horizontal
