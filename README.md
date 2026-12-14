@@ -4,18 +4,17 @@
 
 **Han Card Tracker 是 Windows 桌面的开源斗地主记牌器。** 使用 YOLO 扑克牌目标检测识别游戏窗口，统计本家初始手牌以外尚未打出的牌，并显示上家、本家、下家的出牌历史。项目使用 Python、PySide6 和 PyTorch，支持 CPU/CUDA 推理及自动布局、手动布局。
 
-A Windows Dou Dizhu card counter and playing-card detection application built with Python, YOLO and PySide6. It tracks remaining cards and play history from a visible game window, with automatic layout detection or user-defined regions and packed inference.
+
+
+## 使用注意
+0. **发布版本YOLO模型在拼图检测准确率较低, 建议使用原图检测方式。**
+1. **若遇记牌不准确或漏牌，绝大多数原因是YOLO模型未能正确识别牌面。可自行训练新模型或寻求作者帮助.**
+2. **当前 YOLO 模型主要使用《欢乐斗地主》的画面训练。** 使用其他斗地主游戏时，由于牌面样式、颜色和界面不同，可能出现识别不准确的情况。
+
 
 ![Han记牌器上下排列：剩余牌数量与出牌历史](images/interface1.png)
 
 ![Han记牌器左右排列：长条界面](images/interface2.png)
-
-## 使用注意
-
-1. **当前优先使用原图检测。** 随附YOLO模型的训练数据全部是游戏原图，尚未充分覆盖本程序生成的拼图，当前拼图检测的识别准确率和稳定性较低。手动布局可在“基本设置 → 手动框选 → 检测方式”切换为原图；自动布局始终整图识别。
-2. **框选大小王时必须包含完整的 J、O、K 三个字母。** 训练标注覆盖的是这三个字母，不能只框住 J，或只框住 J、O。请给手牌和出牌区域留足空间，让大小王的三个字母都落在框内，否则可能漏检或误识别。
-3. **当前 YOLO 模型主要使用《欢乐斗地主》的画面训练。** 使用其他斗地主游戏时，由于牌面样式、颜色和界面不同，可能出现识别不准确的情况。
-
 ## 能做什么
 
 | 功能 | 当前实现 |
