@@ -1174,7 +1174,7 @@ class SettingsDialog(QDialog):
                 self._set_combo_current_safely(self.combo_model, idx)
 
     def _setup_about_settings(self) -> None:
-        """优先展示使用指南入口，并保留项目介绍、GitHub主页和联系邮箱。"""
+        """展示使用指南、项目介绍、GitHub主页、联系邮箱和QQ群。"""
         # 创建关于页面的布局
         about_layout = QVBoxLayout(self.tab3)
         about_layout.setContentsMargins(20, 20, 20, 20)
@@ -1202,9 +1202,11 @@ class SettingsDialog(QDialog):
         project_label = QLabel(f'<a href="{project_url}">GitHub 项目主页</a>')
         project_label.setObjectName('AboutProjectLink')
         project_label.setToolTip(project_url)
-        contact_label = QLabel('联系邮箱：<a href="mailto:jiangfan0519@qq.com">jiangfan0519@qq.com</a>')
+        contact_label = QLabel('联系邮箱：<a href="mailto:3556988585@qq.com">3556988585@qq.com</a>')
         contact_label.setObjectName('AboutContactEmail')
-        for label in (guide_label, project_label, contact_label):
+        qq_group_label = QLabel('QQ交流群：1140626900')
+        qq_group_label.setObjectName('AboutQQGroup')
+        for label in (guide_label, project_label, contact_label, qq_group_label):
             label.setTextFormat(Qt.TextFormat.RichText)
             label.setWordWrap(True)
             label.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
@@ -1213,6 +1215,7 @@ class SettingsDialog(QDialog):
         about_layout.insertWidget(1, guide_label)
         about_layout.addWidget(project_label)
         about_layout.addWidget(contact_label)
+        about_layout.addWidget(qq_group_label)
 
         # 添加弹性空间
         about_layout.addStretch()
