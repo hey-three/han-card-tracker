@@ -20,7 +20,7 @@ INITIAL_REGION_SCALES = {key: REFERENCE_CARD_HEIGHT/value*(1.12 if key == "landl
                         for key, value in MEASURED_CARD_HEIGHTS.items()}
 REGION_SCALE_FACTORS = INITIAL_REGION_SCALES  # 历史测量/示意工具兼容别名。
 OPENING_REGIONS = ("landlord_cards", "player_hand")
-RECORDING_REGIONS = ("landlord_cards", "opponent_left", "opponent_right", "player_played")
+RECORDING_REGIONS = ("landlord_cards", "player_hand", "opponent_left", "opponent_right", "player_played")
 
 
 def stage_selection(layout: Mapping[str, list[float]], recording: bool) -> tuple[list[str], list[tuple[float, float, float, float]]]:

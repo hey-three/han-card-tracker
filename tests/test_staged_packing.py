@@ -27,12 +27,12 @@ class StagedPackingTests(unittest.TestCase):
         self.assertGreater(REGION_SCALE_FACTORS["landlord_cards"], 1.)
         self.assertLess(REGION_SCALE_FACTORS["player_hand"], 1.)
 
-    def test_two_then_four_roles_and_no_hand_after_initial_deduction(self) -> None:
-        """开局只选底牌和手牌，已扣手牌后只选三家出牌与底牌。"""
+    def test_opening_and_recording_regions_include_hand_for_round_end(self) -> None:
+        """开局只选底牌和手牌，记牌时同时观察手牌是否清空。"""
         opening, _, _ = stage_regions(self.layout, False)
         playing, _, _ = stage_regions(self.layout, True)
         self.assertEqual(set(opening), {"landlord_cards", "player_hand"})
-        self.assertEqual(set(playing), {"landlord_cards", "opponent_left", "opponent_right", "player_played"})
+        self.assertEqual(set(playing), {"landlord_cards", "player_hand", "opponent_left", "opponent_right", "player_played"})
 
     def test_rectangular_and_square_plans_cover_all_selected_pixels(self) -> None:
         """不同画布都完整覆盖所选框；画布选择不能靠丢像素节省空间。"""

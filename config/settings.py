@@ -250,7 +250,7 @@ YOLO_MODEL_NAME = _select_startup_model(config.get('yolo_model_name'))
 YOLO_MODEL_PATH = _resolve_model_path(YOLO_MODEL_NAME)
 
 # ==================== 基本配置 ====================
-RESET_TIME = config.get('reset_time', 3.5)    # 底牌区连续无牌结束时长；显示保留至下一次底牌出现开局
+RESET_TIME = config.get('reset_time', 3.5)    # 底牌与本家手牌区同时连续无牌的结束时长
 DETECT_INTERVAL_SEC = config.get('detect_interval_sec', 0.2)  # 检测间隔秒数
 
 # 大小王玩家出牌显示字符
@@ -885,4 +885,3 @@ TOTAL_CARDS = GAME_CONFIG.get('total_cards', {
     '小' : 1,
     '大' : 1
 })
-

@@ -713,11 +713,11 @@ class SettingsDialog(QDialog):
 
         self.combo_reset_time = self._add_combo_row(
             advanced_layout,
-            "底牌消失结束时长：",
+            "双区域无牌结束时长：",
             "ResetTimeCombo",
             ["1.0秒", "1.5秒", "2.0秒", "2.5秒", "3.0秒", "3.5秒", "4.0秒", "4.5秒", "5.0秒"],
             self._on_reset_time_changed,
-            tooltip="底牌区持续无牌达到此时长且至少 max(3, 帧长度) 帧才结束；底牌消失期间暂停记录，保留旧显示至下次底牌出现开局。截图失败和暂停不计入。",
+            tooltip="底牌区和本家手牌区同时持续无牌达到此时长且至少 max(3, 帧长度) 帧才结束；只有底牌区无牌而手牌仍有牌时继续记牌。结束后保留旧显示至下次底牌出现开局。截图失败和暂停不计入。",
         )
 
         self.combo_frame_length = self._add_combo_row(

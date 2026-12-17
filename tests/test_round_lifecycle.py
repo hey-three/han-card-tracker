@@ -125,7 +125,7 @@ class RoundLifecycleTests(unittest.TestCase):
                     recorder._queue.join()
                 self.assertEqual(self.tracker.state, settings.STARTED_RECORD_CARD)
                 for _ in range(4):
-                    self.feed(self.hand, 1, bottom=[])
+                    self.feed([], 1, bottom=[])
                     recorder._queue.join()
                 self.assertTrue(self.tracker.awaiting_next_round)
                 for _ in range(4):
@@ -210,7 +210,7 @@ class RoundLifecycleTests(unittest.TestCase):
                 self.controller.reset()
                 self.feed([], 1)
                 self.assertEqual(self.tracker.state, settings.WAIT_BEGIN)
-                self.feed([], 1)
+                self.feed([], 2)
                 self.assertEqual(self.tracker.state, settings.HAS_STARTED)
                 self.feed([], 3)
                 self.assertEqual(self.tracker.state, settings.HAS_STARTED)
@@ -263,70 +263,75 @@ class RoundLifecycleTests(unittest.TestCase):
                 self.feed(self.hand, 1, bottom=row(names, .43, .1, .035, .035))
             self.assertEqual(sum(self.tracker.remain_cards.values()), 37)
 
-    def test_bottom_absence_ends_even_if_hand_and_other_cards_remain(self) -> None:
-        """只看底牌消失，其他区域还有牌也结束；结束保留旧显示。"""
+    def test_bottom_absence_with_cards_in_hand_keeps_recording(self) -> None:
+        """底牌消失但本家仍有手牌时不结束，仍继续记录出牌。"""
+        for manual in (False, True):
+            if manual:
+                self.use_manual_layout()
+            self.feed([], 1, bottom=[])
+            self.feed(self.hand + row(["K"], .22, .37), 3, bottom=[], step=1.5)
+            self.assertFalse(self.tracker.awaiting_next_round)
+            self.assertEqual(self.tracker.show_cards["left"], [["K"]])
+            self.assertEqual(self.tracker.remain_cards["K"], 3)
+
+    def test_both_bottom_and_hand_empty_end_and_preserve_old_display(self) -> None:
+        """底牌与手牌同时为空达到帧数和时长门槛后结束，保留旧显示。"""
         for manual in (False, True):
             if manual:
                 self.use_manual_layout()
             self.feed(self.hand + row(["K"], .22, .37))
             old = deepcopy((self.tracker.remain_cards, self.tracker.show_cards))
-            self.feed(self.hand + row(["Q"], .22, .37), 2, bottom=[])
+            self.feed([], 2, bottom=[], step=1.5)
             self.assertFalse(self.tracker.awaiting_next_round)
-            self.assertEqual((self.tracker.remain_cards, self.tracker.show_cards), old)
-            self.feed(self.hand, 1, bottom=[])
+            self.feed([], 1, bottom=[], step=1.5)
             self.assertTrue(self.tracker.awaiting_next_round)
             self.assertEqual((self.tracker.remain_cards, self.tracker.show_cards), old)
-            self.feed(self.hand[:5], 5, bottom=[])
+            self.feed([], 1, bottom=[])
             self.assertEqual((self.tracker.remain_cards, self.tracker.show_cards), old)
-            self.feed(self.hand[:5], 1)
-            self.assertEqual((self.tracker.remain_cards, self.tracker.show_cards), old)
-            self.feed(self.hand[:5], 1)
+            self.feed([], 2)
             self.assertEqual(self.tracker.state, settings.HAS_STARTED)
             self.assertEqual(sum(self.tracker.remain_cards.values()), 54)
             self.assertTrue(all(not cards for cards in self.tracker.show_cards.values()))
-            self.feed(self.hand[:5], 2)
-            self.assertEqual(sum(self.tracker.remain_cards.values()), 49)
 
-    def test_short_missing_bottom_pauses_then_recovers_without_reinitialization(self) -> None:
-        """单次漏检暂停记录，恢复后不重扣，也不继承漏检前未确认的出牌帧。"""
+    def test_short_missing_bottom_does_not_end_while_hand_remains(self) -> None:
+        """底牌消失但手牌仍在时继续记牌，恢复后不重复扣牌。"""
         old = deepcopy(self.tracker.remain_cards)
-        self.feed(self.hand + row(["K"], .22, .37), 2)
-        self.feed(self.hand + row(["Q"], .22, .37), 2, bottom=[])
-        self.feed(self.hand + row(["K"], .22, .37), 1)
-        self.assertEqual(self.tracker.show_cards["left"], [])
-        self.assertEqual(self.tracker.remain_cards, old)
-        self.feed(self.hand + row(["K"], .22, .37), 2)
+        self.feed(self.hand + row(["K"], .22, .37), 3, bottom=[])
         self.assertEqual(self.tracker.show_cards["left"], [["K"]])
+        self.assertEqual(self.tracker.remain_cards["K"], old["K"]-1)
         self.assertFalse(self.tracker.awaiting_next_round)
+        remaining = dict(self.tracker.remain_cards)
+        self.feed(self.hand + row(["K"], .22, .37), 3)
+        self.assertEqual(self.tracker.remain_cards, remaining)
 
     def test_unknown_frames_and_pause_interrupt_end_timer(self) -> None:
-        """失败帧和暂停不当底牌消失，也不能累计到结束时长。"""
+        """失败帧和暂停不当双区域空帧，也不能累计到结束时长。"""
         for kwargs in ({"captured": False}, {"result": False}):
-            self.feed(self.hand, 2, bottom=[])
+            self.feed([], 2, bottom=[])
             self.feed([], 10, bottom=[], **kwargs)
-            self.feed(self.hand, 2, bottom=[])
+            self.feed([], 2, bottom=[])
             self.assertFalse(self.tracker.awaiting_next_round)
             self.controller.touch_time()
             self.now += 100
-            self.feed(self.hand, 1, bottom=[])
+            self.feed([], 1, bottom=[])
             self.assertFalse(self.tracker.awaiting_next_round)
             self.feed(self.hand, 1)
 
     def test_bottom_end_requires_duration_and_configured_frame_count(self) -> None:
-        """高速空底牌序列仍需持续时长，配置六帧不能只用三帧结束。"""
-        self.feed(self.hand, 20, bottom=[], step=.1)
+        """双区域高速空序列仍需持续时长，配置六帧不能只用三帧结束。"""
+        self.feed([], 20, bottom=[], step=.1)
         self.assertFalse(self.tracker.awaiting_next_round)
-        self.feed(self.hand, 1, bottom=[], step=1.2)
+        self.feed([], 1, bottom=[], step=1.2)
         self.assertTrue(self.tracker.awaiting_next_round)
         self.feed(self.hand)
         settings.FRAME_LENGTH = 6
-        self.feed(self.hand, 5, bottom=[])
+        self.feed([], 5, bottom=[])
         self.assertFalse(self.tracker.awaiting_next_round)
-        self.feed(self.hand, 1, bottom=[])
+        self.feed([], 1, bottom=[])
         self.assertTrue(self.tracker.awaiting_next_round)
 
     def test_end_applies_even_before_hand_has_been_confirmed(self) -> None:
-        """已经看到底牌开局但还没有手牌时，底牌消失也能进入等待。"""
+        """已经看到底牌开局且底牌、手牌均空时仍能进入等待。"""
         self.controller.reset()
         self.feed([], 2)
         self.assertEqual(self.tracker.state, settings.HAS_STARTED)
@@ -341,7 +346,7 @@ class RoundLifecycleTests(unittest.TestCase):
         self.assertEqual(self.controller.packed_pipeline.timings["model_calls"], 2.)
         self.assertIn("底牌区", self.controller.packed_pipeline.route)
         self.feed(self.hand, 2, bottom=[])
-        self.assertEqual(self.tracker._empty_frames, 2)
+        self.assertEqual(self.tracker._empty_frames, 0)
         self.assertFalse(self.tracker.awaiting_next_round)
 
     def test_explicit_reset_clears_immediately(self) -> None:
@@ -432,8 +437,8 @@ class RoundLifecycleTests(unittest.TestCase):
         self.assertEqual(self.tracker.remain_cards, before)
         self.assertEqual(self.controller.packed_pipeline.route, '手动布局原图')
 
-    def test_manual_switches_two_to_four_regions_only_after_initial_deduction(self) -> None:
-        """已开局但手牌未稳定仍用二区；扣牌后用四区且裁片不再包含手牌。"""
+    def test_manual_switches_two_to_five_regions_after_initial_deduction(self) -> None:
+        """已开局但手牌未稳定仍用二区；扣牌后五区继续检测手牌。"""
         self.use_manual_layout()
         self.controller.reset()
         self.feed(self.hand, 1)
@@ -444,11 +449,12 @@ class RoundLifecycleTests(unittest.TestCase):
         self.feed(self.hand, 2)
         self.assertEqual(self.tracker.state, settings.STARTED_RECORD_CARD)
         self.feed(self.hand, 1)
-        self.assertIn("4 区", self.controller.packed_pipeline.route)
+        self.assertIn("5 区", self.controller.packed_pipeline.route)
         plan = self.controller.packed_pipeline._plan
-        self.assertTrue(all(t.source[3] < self.image.height*.7 for t in plan.tiles))
-        self.assertEqual(self.tracker.frame_caches["player_hand"], [])
-        self.feed(self.hand, 3, bottom=[])
+        self.assertTrue(any(t.source[3] >= self.image.height*.7 for t in plan.tiles))
+        self.assertEqual(self.tracker.frame_caches["player_hand"][-1], [settings.YOLO_TO_CARD_MAPPING[c.name]
+                                                                      for c in self.hand])
+        self.feed([], 3, bottom=[])
         self.assertTrue(self.tracker.awaiting_next_round)
         self.feed(self.hand, 1, bottom=[])
         self.assertEqual(self.controller.packed_pipeline.timings["tile_count"],

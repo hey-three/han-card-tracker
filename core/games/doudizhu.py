@@ -14,11 +14,11 @@ from core.base_tracker import BaseCardTracker
 BOTTOM_START_FRAMES: Final[int] = 2  # 固定开局门槛，不跟随手牌/出牌的FRAME_LENGTH设置。
 
 class DoudizhuTracker(BaseCardTracker):
-    """以底牌控制开局与结束，沿用稳定手牌一次扣减。
+    """以底牌控制开局、以底牌和手牌共同控制结束，沿用稳定手牌一次扣减。
 
     Attributes:
         awaiting_next_round: 底牌消失后保留旧显示，等待下一次底牌出现。
-        round_end_reason: 最近一次底牌消失结束的原因。
+        round_end_reason: 最近一次底牌和本家手牌同时清空的结束原因。
         _initial_hand: 第一次稳定确认并扣除的非空手牌，不要求 17/20 张。
         _bottom_visible: 当前有效观测中底牌区是否至少有一张牌。
         _bottom_start_frames: 等待开局时连续有底牌的截图数，固定累计到两帧。
@@ -54,7 +54,7 @@ class DoudizhuTracker(BaseCardTracker):
         """内部结束并保留旧牌数、历史，等待新的底牌出现。
 
         Args:
-            reason: 底牌区连续无牌的结束原因。
+            reason: 底牌区和本家手牌区连续无牌的结束原因。
         """
         self.state = WAIT_BEGIN
         self.awaiting_next_round = True
@@ -70,28 +70,38 @@ class DoudizhuTracker(BaseCardTracker):
         for cache in self.frame_caches.values():
             cache.clear()
 
-    def observe_bottom_presence(self, present: bool | None) -> None:
-        """每张截图仅一次，以底牌区的存在性驱动门禁及结束计时。
+    def observe_round_presence(self, present: bool | None, hand_present: bool | None = None) -> None:
+        """每张截图仅一次，以底牌和本家手牌共同驱动开局及结束计时。
 
         Args:
             present: 有任意牌为 True，确定无牌为 False，未知为 None。
+            hand_present: 本家手牌有牌为 True，确定无牌为 False，未知为 None。
         Raises:
-            TypeError: present 不是 bool 或 None。
+            TypeError: 任一存在性不是 bool 或 None。
         """
-        if present is not None and type(present) is not bool:
-            raise TypeError("底牌存在性必须是 bool 或 None")
+        if any(value is not None and type(value) is not bool for value in (present, hand_present)):
+            raise TypeError("区域存在性必须是 bool 或 None")
         if present is None:
             self.interrupt_observation()
             return
         self._bottom_visible = present
         if self.state == WAIT_BEGIN:
             self._bottom_start_frames = min(BOTTOM_START_FRAMES, self._bottom_start_frames+1) if present else 0
-        if present or self.state == WAIT_BEGIN:
-            self._empty_frames, self._empty_since = 0, None
             if not present:
                 for cache in self.frame_caches.values():
                     cache.clear()
+            self._empty_frames, self._empty_since = 0, None
             return
+
+        if hand_present is None:
+            self.interrupt_observation()
+            return
+        if present or hand_present:
+            self._empty_frames, self._empty_since = 0, None
+            if not present:
+                self.frame_caches["landlord_cards"].clear()
+            return
+
         for cache in self.frame_caches.values():
             cache.clear()
         now = monotonic()
@@ -99,7 +109,7 @@ class DoudizhuTracker(BaseCardTracker):
             self._empty_since = now
         self._empty_frames += 1
         if self._empty_frames >= max(3, settings.FRAME_LENGTH) and now-self._empty_since >= settings.RESET_TIME:
-            self.begin_waiting(f"底牌区连续至少 {settings.RESET_TIME:g} 秒且多帧无牌，等待下一局")
+            self.begin_waiting(f"底牌区和本家手牌区连续至少 {settings.RESET_TIME:g} 秒且多帧无牌，等待下一局")
 
     def get_cards_number(self, frame_data: dict[str, list[str]], yolo_ms: float,
                          known_regions: set[str] | None = None) -> tuple[dict[str, int], dict[str, list[list[str]]], float]:
@@ -114,8 +124,11 @@ class DoudizhuTracker(BaseCardTracker):
         """
         self._last_yolo_ms = yolo_ms
         known = set(frame_data) if known_regions is None else known_regions
-        self.observe_bottom_presence(bool(frame_data.get("landlord_cards")) if "landlord_cards" in known else None)
-        if self._bottom_visible and (self.state != WAIT_BEGIN or self.should_start_game()):
+        bottom_present = bool(frame_data.get("landlord_cards")) if "landlord_cards" in known else None
+        hand_present = bool(frame_data.get("player_hand")) if "player_hand" in known else None
+        self.observe_round_presence(bottom_present, hand_present)
+        if (self.state != WAIT_BEGIN and bottom_present is not None and hand_present is not None
+                or self.state == WAIT_BEGIN and self._bottom_visible and self.should_start_game()):
             self.run_game(frame_data, yolo_ms, known)
         elif self.state == WAIT_BEGIN:
             # 第一次底牌观测不能提前进入手牌稳定缓存。
@@ -124,7 +137,7 @@ class DoudizhuTracker(BaseCardTracker):
         return self.remain_cards, self.show_cards, self._last_yolo_ms
 
     def _get_validity_region(self) -> str:
-        """底牌区至少一张可见才可更新，不要求三张或同一牌面。"""
+        """兼容旧调用时以底牌区作为有效性区域；正式链路另处理状态门禁。"""
         return "landlord_cards"
 
     def should_start_game(self) -> bool:

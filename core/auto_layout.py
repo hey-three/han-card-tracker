@@ -380,7 +380,7 @@ class AutoLayoutAnalyzer:
             self._bottom_region.interrupt()
             self._stable = 0
             self._play_candidates.clear()
-            observation = LayoutObservation({"landlord_cards": []},
+            observation = LayoutObservation({"landlord_cards": [], "player_hand": []},
                                             "自动布局：底牌区未检测到牌，等待有效画面", reset_required=changed)
         elif not self.ready:
             observation = self._calibrate(cards, required)
@@ -508,9 +508,6 @@ class AutoLayoutAnalyzer:
                                      "自动布局：手牌参照丢失，暂停记录；请检查窗口或重新定位")
         regions: dict[str, list[CardBox]] = {"player_hand": hand_cards}
         regions["landlord_cards"] = bottom_cards
-        if not bottom_cards:
-            self._play_candidates.clear()
-            return LayoutObservation(regions, "自动布局：底牌区无牌，暂停记录并确认是否结束")
         remaining = [c for c in cards if c not in hand_cards and c not in bottom_cards]
         groups = merge_rows(group_rows(remaining), lambda first, second: self._compatible_rows(first, second, required))
         assignments: dict[str, CardGroup] = {}

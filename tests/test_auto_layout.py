@@ -178,12 +178,13 @@ class AutoLayoutTests(unittest.TestCase):
         self.assertEqual(self.tracker.show_cards["self"], [["3"]])
         self.assertEqual(self.tracker.remain_cards["3"], 0)
 
-    def test_hidden_bottom_pauses_recording(self) -> None:
-        """底牌区无牌时不再把中央出现的牌记作对手出牌。"""
+    def test_hidden_bottom_keeps_recording_and_reports_hand(self) -> None:
+        """底牌区无牌时继续判断本家手牌和出牌区域。"""
         observation = self.feed(self.cards[:-3] + row(["A"], .22, .37))
         self.assertEqual(observation.regions["landlord_cards"], [])
-        self.assertNotIn("opponent_left", observation.regions)
-        self.assertEqual(self.tracker.show_cards["left"], [])
+        self.assertEqual(observation.regions["player_hand"], self.cards[:-3])
+        self.assertIn("opponent_left", observation.regions)
+        self.assertTrue(self.tracker.show_cards["left"])
 
     def test_arbitrary_nonempty_hand_can_locate(self) -> None:
         """按 V3 要求，八张非空手牌也能定位，不再要求十七或二十张。"""
@@ -245,9 +246,11 @@ class AutoLayoutTests(unittest.TestCase):
         self.assertTrue(observation.reset_required)
         self.assertFalse(self.analyzer.ready)
 
-    def test_no_detections_are_unknown_not_all_empty(self) -> None:
-        """截图失败或整帧无牌时，不把所有出牌区域标记为空。"""
+    def test_valid_empty_detection_marks_bottom_and_hand_known_empty(self) -> None:
+        """有效空检测可确认底牌区与手牌区为空，截图无效仍是未知。"""
         self.assertEqual(self.analyzer.observe([], (0, 0), 3).regions, {})
+        regions = self.analyzer.observe([], (1000, 800), 3).regions
+        self.assertEqual(regions, {"landlord_cards": [], "player_hand": []})
 
     def test_invalid_boxes_are_rejected(self) -> None:
         """非有限值、越界和空框不能参与校准。"""

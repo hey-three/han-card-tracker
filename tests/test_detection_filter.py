@@ -111,11 +111,13 @@ class JokerLetterTests(unittest.TestCase):
                     # 沿用已确认的出牌事件回放，不把本家出牌作为补扣途径。
                     for zone in ('opponent_left', 'opponent_right', 'opponent_left'):
                         for _ in range(3):
-                            controller.tracker.get_cards_number({'landlord_cards': ['A'], zone: ['J']}, 0.,
-                                                                {'landlord_cards', zone})
+                            controller.tracker.get_cards_number(
+                                {'landlord_cards': ['A'], 'player_hand': [], zone: ['J']}, 0.,
+                                {'landlord_cards', 'player_hand', zone})
                         for _ in range(3):
-                            controller.tracker.get_cards_number({'landlord_cards': ['A'], zone: []}, 0.,
-                                                                {'landlord_cards', zone})
+                            controller.tracker.get_cards_number(
+                                {'landlord_cards': ['A'], 'player_hand': [], zone: []}, 0.,
+                                {'landlord_cards', 'player_hand', zone})
                     self.assertEqual(controller.tracker.remain_cards['J'], 0)
 
 
