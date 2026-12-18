@@ -746,7 +746,7 @@ class CardUI(QMainWindow):
         )
 
     def on_device_changed(self, index: int) -> None:
-        """设备切换成功后再保存。
+        """设备切换成功后再保存，并重置记牌显示。
 
         Args:
             index: CPU/GPU 索引。
@@ -757,6 +757,7 @@ class CardUI(QMainWindow):
         self.settings_controller.apply(
             save=lambda: settings.save_device_choice(device),
             request=lambda: self.worker.switch_device(device),
+            after=self._reset_ui_to_total,
         )
 
     def on_model_changed(self, index: int) -> None:
@@ -1243,6 +1244,8 @@ class CardUI(QMainWindow):
             self.timer.stop()
             labels = {"starting": "正在加载模型…", "failed": "识别已停止，请重启识别", "stopped": "识别已停止"}
             self._set_window_caption(labels[state] if state == "starting" else "Han记牌器  ·  " + labels.get(state, state))
+            if state in ("failed", "stopped"):
+                self._refresh_open_settings()
         self._refresh_title_status()
 
     @Slot()

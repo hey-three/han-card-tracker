@@ -219,8 +219,18 @@ class BaseCardTracker(ABC):
         """
         ...
 
+    def _is_valid_play(self, cards: Sequence[str]) -> bool:
+        """校验单手出牌是否符合游戏规则；子类可覆盖以过滤残缺检测。
+
+        Args:
+            cards: 待校验的牌点序列。
+        Returns:
+            合法出牌返回 True。
+        """
+        return bool(cards)
+
     def _process_all_played_zones(self) -> None:
-        """处理所有出牌区域的确认出牌。"""
+        """处理所有出牌区域的确认出牌；忽略非法牌型，避免未清场时残缺/补全重复扣牌。"""
         for zone in settings.PLAYED_ZONES:
             key = zone["key"]
             region_key = zone["region"]
@@ -231,15 +241,37 @@ class BaseCardTracker(ABC):
                 continue
 
             current = cache[-1]
-            if (len(show) == 0
-                    or Counter(current) != Counter(show[-1])
-                    or self.has_found_empty[key]):
-                if len(current) > 0:
-                    show.append(current)
-                    self.has_found_empty[key] = False
-                else:
-                    self.has_found_empty[key] = True
+            if len(current) == 0:
+                self.has_found_empty[key] = True
                 self.process_played_cards(key, current)
+                continue
+
+            if not self._is_valid_play(current):
+                continue
+
+            if len(show) == 0 or self.has_found_empty[key]:
+                show.append(list(current))
+                self.has_found_empty[key] = False
+                self.process_played_cards(key, current)
+                continue
+
+            prev_counter = Counter(show[-1])
+            curr_counter = Counter(current)
+            if curr_counter == prev_counter:
+                continue
+            if not (curr_counter - prev_counter):
+                # 桌面尚未清场时出现上一手的真子集，属于同手牌边缘漏检，不重复记牌或扣牌。
+                continue
+            if not (prev_counter - curr_counter):
+                # 同手牌先漏检后补全且未经过空帧，只更新原记录并补扣差集张数。
+                diff = list((curr_counter - prev_counter).elements())
+                show[-1] = list(current)
+                self.process_played_cards(key, diff)
+                continue
+
+            show.append(list(current))
+            self.has_found_empty[key] = False
+            self.process_played_cards(key, current)
 
     def run_game(
         self, frame_data: dict[str, list[str]], yolo_ms: float,

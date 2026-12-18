@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from time import perf_counter
 import traceback
 from typing import TYPE_CHECKING, Protocol, cast
@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Protocol, cast
 from PIL import Image
 
 from core.auto_layout import Box
+from core.detection_filter import resolve_duplicate_detections
 from core.frame_packing import Detection, PackingPlan, read_detections
 from core.square_packing import make_square_plan, make_rect_plan, plan_metrics
 from core.packing_scales import AdaptivePackingScales
@@ -179,7 +180,9 @@ class PackedPipeline:
                guard: float = .04, presence_region: Box | None = None,
                scales: Sequence[float] | None = None, canvas_size: tuple[int, int] = (768, 480),
                region_names: Sequence[str] | None = None, allow_full_fallback: bool = True,
-               full_label: str = '自动布局整图', trace: DiagnosticFrame | None = None) -> tuple[object | None, float]:
+               full_label: str = '自动布局整图', trace: DiagnosticFrame | None = None,
+               *, joker_labels: Collection[str] = ('JOKER', 'joker'),
+               jack_labels: Collection[str] = ('J',)) -> tuple[object | None, float]:
         """开局只推理选区、不可靠时等待；记牌阶段允许同帧整图复查。
 
         Args:
@@ -194,6 +197,8 @@ class PackedPipeline:
             allow_full_fallback: 开局二区为False，禁止因无底牌而推理整张原图。
             full_label: 主动选择整图时显示的路线名称。
             trace: 可选的单帧证据接收器；关闭时没有图像复制。
+            joker_labels: 当前映射为大小王的类别名，供尺度学习前去重。
+            jack_labels: 当前映射为普通J的类别名，供过滤大小王内嵌字母误检。
         Returns:
             原图坐标的模型结果、包含可能补查的模型调用总毫秒。
         Raises:
@@ -244,7 +249,12 @@ class PackedPipeline:
                         and (cards or not allow_full_fallback)):
                     result = detector.restore_result(raw, image, cards)
                     if region_names is not None:
-                        self.scale_profile.observe(cards, image.size, region_names, regions)
+                        clean_cards, _ = resolve_duplicate_detections(
+                            cards, joker_labels=joker_labels, jack_labels=jack_labels,
+                        )
+                        self.scale_profile.observe(
+                            clean_cards, image.size, region_names, regions, joker_labels=joker_labels,
+                        )
                     self.timings["restore_ms"] = (perf_counter()-restore_start)*1000
                     self.route = f"手动 {len(regions)} 区拼图 {plan.canvas_size[0]}×{plan.canvas_size[1]}"
                     return result, inference_ms
@@ -268,7 +278,12 @@ class PackedPipeline:
         self.timings["model_calls"] += 1
         if (result is not None and getattr(result, 'boxes', None) is not None
                 and image is not None and regions is not None and region_names is not None):
-            self.scale_profile.observe(read_detections(result), image.size, region_names, regions)
+            clean_cards, _ = resolve_duplicate_detections(
+                read_detections(result), joker_labels=joker_labels, jack_labels=jack_labels,
+            )
+            self.scale_profile.observe(
+                clean_cards, image.size, region_names, regions, joker_labels=joker_labels,
+            )
         elif region_names is not None:
             self.scale_profile.interrupt()
         self.route = f"整图：{reason}" if reason else (full_label if regions is None else "截图不可用")

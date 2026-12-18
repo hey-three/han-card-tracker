@@ -10,7 +10,7 @@ if TYPE_CHECKING:
 
 
 class BottomRegion:
-    """以两帧顶部检测学习高度，确认后本局固定，不因漏检或少牌收缩。
+    """按设置的连续帧数学习顶部高度，确认后本局固定，不因漏检或少牌收缩。
 
     Attributes:
         SEARCH_HEIGHT: 初搜中心点上限为截图高度的25%，避免中央翻牌参与学习。
@@ -40,19 +40,26 @@ class BottomRegion:
 
     @property
     def learned(self) -> bool:
-        """返回高度是否已由连续两帧检测确认。"""
+        """返回高度是否已由连续确认帧锁定。"""
         return self._height is not None
 
-    def observe(self, cards: Sequence[CardBox]) -> list[CardBox]:
+    def observe(self, cards: Sequence[CardBox], confirm_frames: int = 2) -> list[CardBox]:
         """筛选区域内的检测；未学习时用下沿加半个牌框高度提出区域高度。
 
         Args:
             cards: 本帧已有的归一化检测，不另做推理，不要求三张底牌齐全。
+            confirm_frames: 连续高度提议相近所需帧数，应与设置 FRAME_LENGTH 一致。
         Returns:
-            中心落在当前区域内的牌；业务仍独立按既有两帧门禁确认开局。
-            两次高度提议差不超过屏高3%才确认，取二者较大值并封顶25%。
-            学习不阻塞当前底牌存在性；确认后不再按每帧框大小修改区域。
+            中心落在当前区域内的牌。连续 confirm_frames 次高度提议差不超过屏高3%才确认，
+            取最大值并封顶25%；学习不阻塞当前底牌存在性，确认后不再按每帧框大小收缩。
+        Raises:
+            TypeError: 确认帧数不是整数。
+            ValueError: 确认帧数非正。
         """
+        if type(confirm_frames) is not int:
+            raise TypeError("确认帧数必须是整数")
+        if confirm_frames <= 0:
+            raise ValueError("确认帧数必须为正数")
         left, top, right, lower = self.bounds
         accepted = [card for card in cards
                     if left <= (card.bbox[0]+card.bbox[2])/2 <= right
@@ -69,6 +76,6 @@ class BottomRegion:
             self._frames += 1
         else:
             self._proposal, self._frames = height, 1
-        if self._frames >= 2:
+        if self._frames >= confirm_frames:
             self._height = self._proposal
         return accepted

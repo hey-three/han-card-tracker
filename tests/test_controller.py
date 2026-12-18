@@ -123,6 +123,71 @@ class ControllerTests(unittest.TestCase):
                 self.controller.switch_device("cpu")
         self.assertEqual(settings.DEVICE_CHOICE, previous)
 
+    def test_device_switch_resets_tracker_and_auto_layout(self) -> None:
+        """切换推理设备成功后须与模型切换一致重置牌局与自动布局。"""
+        from core.auto_layout import AutoLayoutAnalyzer
+        old_tracker = self.controller.tracker
+        analyzer = AutoLayoutAnalyzer()
+        analyzer.ready = True
+        self.controller.layout_analyzer = analyzer
+        new_inferencer = Mock()
+        with patch.object(self.controller, "_create_inferencer", return_value=new_inferencer):
+            self.controller.switch_device("cpu")
+        self.assertIs(self.controller.yolo_inferencer, new_inferencer)
+        self.assertIsNot(self.controller.tracker, old_tracker)
+        self.assertFalse(analyzer.ready)
+
+    def test_degenerate_detection_box_does_not_abort_full_frame(self) -> None:
+        """模型混入退化框或微越界置信度时应跳过无效框而非抛异常中断整帧。"""
+        from PIL import Image
+        from core.games.doudizhu import DoudizhuTracker
+        settings.PACKED_INFERENCE = False
+        settings.SHOW_CURRENT_SCREENSHOT = False
+        self.controller.tracker = DoudizhuTracker()
+        self.controller.layout_config = {'window_title': 'test', 'mode': 'manual', 'layout': {
+            'landlord_cards': [.35, .02, .65, .20], 'player_hand': [.05, .7, .95, .95],
+            'player_played': [.3, .4, .7, .6], 'opponent_left': [.05, .2, .3, .4],
+            'opponent_right': [.7, .2, .95, .4]}}
+        from core.layout_analyzer import LayoutAnalyzer
+        self.controller.layout_analyzer = LayoutAnalyzer(self.controller.layout_config)
+        self.controller.screen_capture.capture_window.return_value = Image.new('RGB', (1000, 800))
+        raw = Mock()
+        raw.names = {0: 'A', 1: 'K'}
+        raw.boxes.xyxy.cpu.return_value.tolist.return_value = [
+            [450., 50., 490., 100.],
+            [500., 50., 500., 100.],
+            [120., 620., 160., 700.],
+        ]
+        raw.boxes.cls.cpu.return_value.tolist.return_value = [0., 1., 1.]
+        raw.boxes.conf.cpu.return_value.tolist.return_value = [1.0000002, 0.8, 0.9]
+        self.controller.yolo_inferencer.detect.return_value = (raw, 2.0)
+        remain, _, _ = self.controller.detect()
+        self.assertEqual(sum(remain.values()), 54)
+        self.assertEqual(self.controller.tracker._bottom_start_frames, 1)
+
+    def test_enabling_diagnostics_between_rounds_starts_at_waiting_round_zero(self) -> None:
+        """诊断关闭期间打完旧局回到等待状态后，开启新会话不能沿用旧局号。"""
+        from pathlib import Path
+        import tempfile
+        from core.diagnostics import DiagnosticRecorder
+        from core.games.doudizhu import DoudizhuTracker
+        Path('tests/.tmp').mkdir(exist_ok=True)
+        temp = tempfile.TemporaryDirectory(dir='tests/.tmp')
+        self.addCleanup(temp.cleanup)
+        recorder = DiagnosticRecorder(Path(temp.name))
+        self.addCleanup(recorder.close)
+        self.controller.tracker = DoudizhuTracker()
+        with patch.multiple(settings, FULL_DIAGNOSTICS=False):
+            self.controller.attach_diagnostics(recorder)
+            self.controller.tracker.state = settings.STARTED_RECORD_CARD
+            self.controller._sync_diagnostic_round(settings.WAIT_BEGIN)
+            self.assertEqual(self.controller._diagnostic_round, 0)
+            self.controller._diagnostic_round = 2
+            self.controller.tracker.state = settings.WAIT_BEGIN
+            self.controller.update_settings({'FULL_DIAGNOSTICS': True})
+            self.assertEqual(self.controller._diagnostic_round, 0)
+            recorder.stop(1)
+
     def test_legacy_packing_update_clears_geometry_without_resetting_round(self) -> None:
         """兼容旧命令只使已有规划失效，不清除牌局或改变布局路线。"""
         previous = self.controller.tracker

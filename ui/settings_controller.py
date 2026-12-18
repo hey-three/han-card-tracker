@@ -106,10 +106,13 @@ class SettingsController(QObject):
             self.worker.fail(f"设置保存或界面刷新失败: {exc}。请检查配置后重启识别。")
 
     def _on_state_changed(self, state: str) -> None:
-        """结束会话时取消旧请求的保存回调。
+        """结束会话时取消旧请求的保存回调；异常停止时通知回退在途设置。
 
         Args:
             state: 推理生命周期状态。
         """
         if state in ("stopped", "failed"):
+            had_pending = bool(self._pending)
             self._pending.clear()
+            if state == "failed" and had_pending:
+                self.failed.emit("推理服务异常停止，未完成的设置未生效，已恢复原设置。")

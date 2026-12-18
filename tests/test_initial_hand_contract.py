@@ -69,9 +69,10 @@ class InitialHandContractTests(unittest.TestCase):
     def test_complete_initial_pair_and_repeated_own_display_do_not_deduct_twice(self) -> None:
         """首扣已含KK，本家反复显示不扣，对手两张K仍正常扣至零。"""
         tracker = DoudizhuTracker()
-        tracker.get_cards_number(self.frame(['K', 'K']), 0.)
-        self.assertEqual(tracker.remain_cards['K'], 4)
-        tracker.get_cards_number(self.frame(['K', 'K']), 0.)
+        with patch.object(settings, 'FRAME_LENGTH', 2):
+            tracker.get_cards_number(self.frame(['K', 'K']), 0.)
+            self.assertEqual(tracker.remain_cards['K'], 4)
+            tracker.get_cards_number(self.frame(['K', 'K']), 0.)
         for _ in range(5):
             tracker.get_cards_number(self.frame([], 'player_played', ['K', 'K']), 0.)
         self.assertEqual(tracker.remain_cards['K'], 2)
@@ -93,9 +94,10 @@ class InitialHandContractTests(unittest.TestCase):
         self.assertEqual(tracker._initial_hand, ['K'])
         tracker.begin_waiting('test')
         self.assertEqual(tracker.remain_cards['K'], 3)
-        tracker.get_cards_number(self.frame(['K', 'K']), 0.)
-        self.assertEqual(tracker.remain_cards['K'], 3)
-        tracker.get_cards_number(self.frame(['K', 'K']), 0.)
+        with patch.object(settings, 'FRAME_LENGTH', 2):
+            tracker.get_cards_number(self.frame(['K', 'K']), 0.)
+            self.assertEqual(tracker.remain_cards['K'], 3)
+            tracker.get_cards_number(self.frame(['K', 'K']), 0.)
         self.assertEqual(tracker.remain_cards['K'], 2)
         self.assertEqual(tracker.show_cards['self'], [])
         tracker.reset()

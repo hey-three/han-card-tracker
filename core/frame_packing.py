@@ -51,15 +51,15 @@ class Detection:
 
 
 def read_detections(raw: object | None) -> list[Detection]:
-    """读取模型画布坐标和置信度。
+    """读取模型画布坐标和置信度，跳过退化框并容忍浮点舍入误差。
 
     Args:
         raw: 当前帧 YOLO 兼容结果，None 表示未取得结果。
 
     Returns:
-        已校验检测；无结果时为空。
+        已校验的有效检测；无结果时为空。
     Raises:
-        ValueError: 模型框、类别及置信度数量不一致，或检测数值无效。
+        ValueError: 模型框、类别及置信度数量不一致。
     """
     if raw is None:
         return []
@@ -72,8 +72,20 @@ def read_detections(raw: object | None) -> list[Detection]:
     scores = confidence_tensor.cpu().tolist() if confidence_tensor is not None else [1.] * len(boxes)
     if not len(boxes) == len(classes) == len(scores):
         raise ValueError("检测输出长度不一致")
-    return [Detection(result.names[int(class_id)], cast(Box, tuple(box)), score)
-            for box, class_id, score in zip(boxes, classes, scores)]
+    detections: list[Detection] = []
+    for box, class_id, score in zip(boxes, classes, scores):
+        if (not isinstance(box, (tuple, list)) or len(box) != 4
+                or any(type(v) not in (int, float) or not isfinite(v) for v in (*box, class_id, score))):
+            continue
+        x1, y1, x2, y2 = float(box[0]), float(box[1]), float(box[2]), float(box[3])
+        conf = float(score)
+        if not (x1 < x2 and y1 < y2 and -1e-6 <= conf <= 1.0 + 1e-6):
+            continue
+        label = result.names.get(int(class_id), "") if isinstance(result.names, dict) else result.names[int(class_id)]
+        if not isinstance(label, str) or not label:
+            continue
+        detections.append(Detection(label, (x1, y1, x2, y2), min(1.0, max(0.0, conf))))
+    return detections
 
 
 class Tile:

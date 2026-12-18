@@ -104,3 +104,28 @@ class PackingScaleTests(unittest.TestCase):
         self.assertEqual(pipeline.scale_weights((1200, 1000), changed, ['player_hand']), [INITIAL_REGION_SCALES['player_hand']])
         pipeline.reset()
         self.assertEqual(pipeline.scale_profile.heights, {})
+
+    def test_pipeline_filters_embedded_joker_letter_before_scale_learning(self) -> None:
+        """拼图与整图尺度学习前先过滤大小王内嵌误检J，不把小字母框当普通牌高度。"""
+        from unittest.mock import Mock
+        from PIL import Image
+        from test_packed_pipeline import raw_result
+        pipeline = PackedPipeline()
+        detector = Mock()
+        detector.detect_packed.return_value = (raw_result([]), 1.)
+        detector.detect.side_effect = lambda img: (raw_result([
+            Detection('A', (480., 70., 500., 90.), .95),
+            Detection('A', (400., 730., 420., 790.), .95),
+            Detection('JOKER', (100., 280., 130., 360.), .88),
+            Detection('J', (104., 284., 126., 302.), .92),
+        ]), 1.)
+        image = Image.new('RGB', (1000, 1000))
+        for _ in range(3):
+            pipeline.detect(image, detector, self.regions, region_names=self.names,
+                            allow_full_fallback=True, presence_region=(0., .95, .02, .99))
+        self.assertNotIn('opponent_left', pipeline.scale_profile.heights)
+        self.assertAlmostEqual(pipeline.scale_profile.heights['player_hand'], .06)
+
+
+if __name__ == '__main__':
+    unittest.main()

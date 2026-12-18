@@ -793,7 +793,11 @@ class LayoutEditorDialog(QDialog):
         if error or normalized is None:
             QMessageBox.warning(self, '无法保存', error or '布局无效')
             return
-        if layout_name in settings.WINDOW_LAYOUTS and layout_name != self._editing_layout_name:
+        existing = settings.WINDOW_LAYOUTS.get(layout_name)
+        if existing is not None and existing.get('mode', 'manual') == 'auto':
+            QMessageBox.warning(self, '名称已使用', '已有同名自动布局，请为手动布局换一个名称。')
+            return
+        if existing is not None and layout_name != self._editing_layout_name:
             answer = QMessageBox.question(self, '覆盖已有布局', f'布局“{layout_name}”已存在，是否覆盖？',
                                           QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                                           QMessageBox.StandardButton.No)

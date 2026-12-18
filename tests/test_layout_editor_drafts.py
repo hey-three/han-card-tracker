@@ -180,3 +180,15 @@ class LayoutDraftTests(unittest.TestCase):
         save.assert_not_called()
         warning.assert_called_once()
         self.assertIsNone(self.editor.saved_layout_name)
+
+    def test_manual_editor_refuses_to_overwrite_auto_layout_with_same_name(self) -> None:
+        """手动布局保存时禁止跨模式覆盖已存在的同名自动布局。"""
+        settings.WINDOW_LAYOUTS['自动甲'] = {'mode': 'auto', 'window_title': 'Game', 'layout': {}}
+        self.capture()
+        self.editor.edit_layout_name.setText('自动甲')
+        with patch('ui.layout_editor_dialog.save_layout') as save, \
+                patch('ui.layout_editor_dialog.QMessageBox.warning') as warning:
+            self.editor._save_layout()
+        save.assert_not_called()
+        warning.assert_called_once()
+        self.assertEqual(settings.WINDOW_LAYOUTS['自动甲']['mode'], 'auto')

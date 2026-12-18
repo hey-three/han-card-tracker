@@ -49,8 +49,7 @@ def prepare_inputs(directory: Path) -> list[dict[str, object]]:
         raise ValueError('没有可发布的best.pt')
     for name in ('config/games', 'ui', 'images', 'yolo/weights'):
         (directory/name).mkdir(parents=True, exist_ok=True)
-    for path in (ROOT/'images').glob('*.png'):
-        shutil.copy2(path, directory/'images'/path.name)
+    shutil.copy2(ROOT/'images/QR.png', directory/'images/QR.png')
     shutil.copy2(ROOT/'ui/ui.qss', directory/'ui/ui.qss')
     shutil.copy2(ROOT/'config/games/doudizhu.yaml', directory/'config/games/doudizhu.yaml')
     config = {'device_choice': 'cpu', 'yolo_model_name': models[0].parent.name,
@@ -68,7 +67,7 @@ def prepare_inputs(directory: Path) -> list[dict[str, object]]:
         target.mkdir(exist_ok=True)
         if not (weight.parent/'model_config.yaml').is_file():
             raise ValueError(f'{weight.parent}缺少model_config.yaml')
-        for name in ('best.pt', 'model_config.yaml', 'best.onnx'):
+        for name in ('best.pt', 'model_config.yaml'):
             source = weight.parent/name
             if source.is_file():
                 shutil.copy2(source, target/name)
@@ -110,7 +109,7 @@ def archive_bundle(bundle: Path, version: str, flavor: str, sevenzip: Path | Non
     info['bundled_models'] = [
         {'file': path.relative_to(bundle).as_posix(), 'sha256': digest(path)}
         for path in sorted((bundle/'_internal/yolo/weights').glob('*/*'))
-        if path.name in ('best.pt', 'model_config.yaml', 'best.onnx')]
+        if path.name in ('best.pt', 'model_config.yaml')]
     info_path.write_text(json.dumps(info, ensure_ascii=False, indent=2), encoding='utf-8')
     label = 'CPU' if flavor == 'cpu' else 'CPU-GPU'
     suffix = '.zip' if flavor == 'cpu' else '.7z'
@@ -118,6 +117,8 @@ def archive_bundle(bundle: Path, version: str, flavor: str, sevenzip: Path | Non
     prefix = f'HanCardTracker-{version}-{label}'
     files = [path for path in sorted(bundle.rglob('*')) if path.is_file()
              and path.relative_to(bundle).parts[0] not in ('config', 'logs', 'diagnostics', 'Ultralytics')
+             and not (path.relative_to(bundle).parts[:3] == ('_internal', 'yolo', 'weights')
+                      and path.suffix in ('.onnx', '.engine'))
              and not path.name.endswith('.meta.json') and '.model-export-' not in str(path)]
     if flavor == 'cpu':
         with zipfile.ZipFile(archive, 'w', compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zipped:

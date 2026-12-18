@@ -1,6 +1,6 @@
 always_on_top: true
 big_joker_shown: 🃏
-current_layout: 自动布局 · MuMu欢乐斗地主
+current_layout: 自动布局 · MuMu安卓设备
 debug_mode: false
 detect_interval_sec: 0.25
 device_choice: cuda
@@ -43,6 +43,14 @@ window_layouts:
     window_title: MuMu安卓设备
     layout: {}
     mode: auto
+  自动布局 · MuMu模拟器:
+    window_title: MuMu模拟器
+    layout: {}
+    mode: auto
+  自动布局 · MuMu安卓设备:
+    window_title: MuMu安卓设备
+    layout: {}
+    mode: auto
 yolo_confidence_threshold: 0.6
 yolo_iou_threshold: 0.45
 yolo_model_name: 11s960
@@ -69,4 +77,4 @@ diagnostic_disk_gib: 2.1
 panel_arrangement: horizontal
 last_layouts:
   manual: 欢乐斗地主
-  auto: 自动布局 · MuMu欢乐斗地主
+  auto: 自动布局 · MuMu安卓设备

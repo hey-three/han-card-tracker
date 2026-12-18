@@ -17,7 +17,7 @@ import config.settings as settings
 from config.packing_profile import PACKED_INPUT_SIZE, stage_selection
 from core.base_tracker import BaseCardTracker
 from core.auto_layout import AutoLayoutAnalyzer, read_yolo_boxes
-from core.games.doudizhu import BOTTOM_START_FRAMES, DoudizhuTracker
+from core.games.doudizhu import DoudizhuTracker
 from core.packed_pipeline import PackedPipeline
 from core.preview_regions import preview_regions
 from core.detection_filter import resolve_duplicate_detections
@@ -90,21 +90,23 @@ class GameController:
             recorder: 当前推理进程唯一的诊断服务。
         """
         self.diagnostics = recorder
+        self._diagnostic_round = 0
         recorder.set_disk_limit(settings.diagnostic_disk_bytes())
         recorder.set_enabled(settings.FULL_DIAGNOSTICS)
 
     def _sync_diagnostic_round(self, before_state: int) -> None:
-        """在业务更新后记录局号，异常回执也不能丢失已经发生的开局边界。
+        """在活跃诊断会话期间记录开局边界，关闭期间不空转递增局号。
 
         Args:
             before_state: 本帧更新前的Tracker状态。
         """
+        recorder = getattr(self, 'diagnostics', None)
+        if recorder is None or recorder.status().get('state') not in ('starting', 'recording', 'backpressure'):
+            return
         if self.tracker.state != settings.WAIT_BEGIN and (before_state == settings.WAIT_BEGIN
                 or getattr(self, '_diagnostic_round', 0) == 0):
             self._diagnostic_round = getattr(self, '_diagnostic_round', 0)+1
-            recorder = getattr(self, 'diagnostics', None)
-            if recorder is not None:
-                recorder.note_round(self._diagnostic_round, before_state == settings.WAIT_BEGIN)
+            recorder.note_round(self._diagnostic_round, before_state == settings.WAIT_BEGIN)
 
     def _diagnostic_context(self) -> dict[str, object]:
         """冻结当前选中布局和参数，不复制整个用户配置。
@@ -233,19 +235,25 @@ class GameController:
         regions = None
         scales = None
         if not isinstance(self.layout_analyzer, AutoLayoutAnalyzer):
-            names, selected = stage_selection(self.layout_config["layout"],
-                                                self.tracker.state == settings.STARTED_RECORD_CARD)
+            use_five_regions = (
+                self.tracker.state == settings.STARTED_RECORD_CARD
+                or (isinstance(self.tracker, DoudizhuTracker) and self.tracker.needs_opening_table_scan)
+            )
+            names, selected = stage_selection(self.layout_config["layout"], use_five_regions)
             if settings.PACKED_INFERENCE:
                 regions = selected
                 if img is not None:
                     scales = self.packed_pipeline.scale_weights(img.size, self.layout_config['layout'], names)
+        joker_labels = {label for label, card in settings.YOLO_TO_CARD_MAPPING.items() if card in ('大', '小')}
+        jack_labels = {label for label, card in settings.YOLO_TO_CARD_MAPPING.items() if card == 'J'}
         bottom_region = (None if regions is None else
                          cast(tuple[float, float, float, float], tuple(self.layout_config["layout"]["landlord_cards"])))
         raw_result, yolo_ms = self.packed_pipeline.detect(img, self.yolo_inferencer, regions,
                                                        presence_region=bottom_region, scales=scales,
                                                        canvas_size=self._model_canvas_size(), region_names=names or None,
                                                        allow_full_fallback=self.tracker.state == settings.STARTED_RECORD_CARD,
-                                                       full_label='自动布局整图' if isinstance(self.layout_analyzer, AutoLayoutAnalyzer) else '手动布局原图', trace=trace)
+                                                       full_label='自动布局整图' if isinstance(self.layout_analyzer, AutoLayoutAnalyzer) else '手动布局原图',
+                                                       trace=trace, joker_labels=joker_labels, jack_labels=jack_labels)
         detected = time.perf_counter()
         preview_started = time.perf_counter()
         if settings.SHOW_CURRENT_SCREENSHOT and self.packed_pipeline.last_input is not None:
@@ -257,8 +265,6 @@ class GameController:
         size = img.size if img is not None and valid_frame else (0, 0)
         cards = read_yolo_boxes(raw_result, size)
         visual_started = time.perf_counter()
-        joker_labels = {label for label, card in settings.YOLO_TO_CARD_MAPPING.items() if card in ('大', '小')}
-        jack_labels = {label for label, card in settings.YOLO_TO_CARD_MAPPING.items() if card == 'J'}
         if img is not None and len(cards) > 1:
             filtered, removed = resolve_duplicate_detections(
                 read_detections(raw_result), joker_labels=joker_labels, jack_labels=jack_labels,
@@ -307,11 +313,12 @@ class GameController:
         # 输出：{区域名: ["3", "A", "小", ...]}  （通过 YOLO_TO_CARD_MAPPING 转换后的业务牌点）
         frame_data: dict[str, list[str]] = self.tracker.translate_boxes_to_cards(region_boxes)
 
+        was_awaiting = isinstance(self.tracker, DoudizhuTracker) and self.tracker.awaiting_next_round
         remain_cards: dict[str, int]
         show_cards: dict[str, list[list[str]]]
         remain_cards, show_cards, yolo_ms = self.tracker.get_cards_number(frame_data, yolo_ms, known_regions)
         if (isinstance(self.layout_analyzer, AutoLayoutAnalyzer) and isinstance(self.tracker, DoudizhuTracker)
-                and self.tracker.awaiting_next_round and self.layout_analyzer.ready):
+                and self.tracker.awaiting_next_round and not was_awaiting):
             self.layout_analyzer.wait_for_next_round(self.tracker.round_end_reason)
             self.packed_pipeline.reset()
         zone_cards: dict[str, list[list[str]]] = self._format_zone_cards(show_cards)
@@ -355,7 +362,8 @@ class GameController:
             if self.tracker.state == settings.HAS_STARTED:
                 state = "已开局，等待非空手牌稳定"
             elif self.tracker._bottom_start_frames:
-                state = f"底牌确认 {self.tracker._bottom_start_frames}/{BOTTOM_START_FRAMES}"
+                required = max(1, int(settings.FRAME_LENGTH))
+                state = f"底牌确认 {self.tracker._bottom_start_frames}/{required}"
         return f"手动布局 · {self.packed_pipeline.route} · {state}{suffix}"
 
     @staticmethod
@@ -439,7 +447,7 @@ class GameController:
             self.layout_analyzer.reset()
 
     def switch_device(self, device_name: str) -> None:
-        """设备切换失败时保留原推理器及配置。
+        """设备切换成功后重建推理器并重置牌局；失败时保留原推理器、配置及牌局。
 
         Args:
             device_name: cpu 或 cuda。
@@ -447,17 +455,20 @@ class GameController:
         Raises:
             TypeError: 设备名类型错误。
             ValueError: 不支持的设备。
-            Exception: 推理器构造失败。
+            Exception: 推理器或 Tracker 构造失败。
         """
         previous = settings.DEVICE_CHOICE
         try:
             settings.apply_runtime_settings({"DEVICE_CHOICE": device_name})
             inferencer = self._create_inferencer()
+            tracker = create_tracker(self.game_name, self.layout_name)
         except Exception:
             settings.DEVICE_CHOICE = previous
             raise
-        self.yolo_inferencer = inferencer
+        self.yolo_inferencer, self.tracker = inferencer, tracker
         self.packed_pipeline = PackedPipeline()
+        if isinstance(self.layout_analyzer, AutoLayoutAnalyzer):
+            self.layout_analyzer.reset()
 
     def update_settings(self, updates: Mapping[str, object]) -> None:
         """应用允许热更新的参数，禁止绕过组件切换流程。
@@ -480,14 +491,19 @@ class GameController:
         if 'FULL_DIAGNOSTICS' in updates or 'DIAGNOSTIC_DISK_GIB' in updates:
             recorder = getattr(self, 'diagnostics', None)
             old_quota = recorder.limits.disk if recorder is not None else None
+            old_round = getattr(self, '_diagnostic_round', 0)
             try:
                 if recorder is None:
                     raise RuntimeError('诊断服务尚未初始化')
+                was_active = recorder.status().get('state') in ('starting', 'recording', 'backpressure')
                 if 'DIAGNOSTIC_DISK_GIB' in updates:
                     recorder.set_disk_limit(settings.diagnostic_disk_bytes())
                 if 'FULL_DIAGNOSTICS' in updates:
                     recorder.set_enabled(settings.FULL_DIAGNOSTICS)
+                    if settings.FULL_DIAGNOSTICS and not was_active:
+                        self._diagnostic_round = 0
             except Exception:
+                self._diagnostic_round = old_round
                 settings.apply_runtime_settings(previous)
                 if recorder is not None and old_quota is not None:
                     recorder.set_disk_limit(old_quota)

@@ -1,7 +1,7 @@
 """从当前布局的真实单牌框学习拼图相对尺度，不使用样例牌桌固定比例。"""
 
 from collections import deque
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from statistics import median
 
 from config.packing_profile import INITIAL_REGION_SCALES
@@ -48,7 +48,8 @@ class AdaptivePackingScales:
         return weights
 
     def observe(self, cards: Sequence[Detection], size: tuple[int, int],
-                names: Sequence[str], regions: Sequence[Box]) -> None:
+                names: Sequence[str], regions: Sequence[Box], *,
+                joker_labels: Collection[str] = ()) -> None:
         """按原坐标中心分区，学习每张普通牌框高度并排除大小王纵长字样。
 
         Args:
@@ -56,6 +57,7 @@ class AdaptivePackingScales:
             size: 当前原图宽高。
             names: 当前参与的区域。
             regions: 与名称一一对应的归一化矩形。
+            joker_labels: 当前映射为大小王的类别集合。
         Raises:
             ValueError: 区域与名称数量不一致或图像尺寸非正。
         """
@@ -67,7 +69,7 @@ class AdaptivePackingScales:
             cx, cy = (a+c)/(2*size[0]), (b+d)/(2*size[1])
             owner = next((name for name, (x1, y1, x2, y2) in zip(names, regions)
                           if x1 <= cx <= x2 and y1 <= cy <= y2), None)
-            if owner is not None and 'joker' not in card.name.lower():
+            if owner is not None and card.name not in joker_labels and 'joker' not in card.name.lower():
                 values[owner].append((d-b)/size[1])
         for name, heights in values.items():
             if not heights:

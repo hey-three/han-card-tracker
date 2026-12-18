@@ -391,30 +391,29 @@ class AutoLayoutAnalyzer:
         return observation
 
     def _calibrate(self, cards: Sequence[CardBox], required: int) -> LayoutObservation:
-        """先发布上方底牌存在性，再从任意非空手牌学习几何，不限定张数。
+        """从稳定下部手牌学习牌桌几何；底牌漏检时允许凭稳定手牌先定位桌面以支持兜底开局。
 
         Args:
             cards: 当前有效整图检测。
             required: 几何位置连续确认帧数，与当前 FRAME_LENGTH 一致。
         Returns:
-            底牌门禁、可知手牌以及几何确认状态；中部翻牌不会当成底牌。
+            底牌观测、可知手牌以及几何确认状态；几何定位本身不直接触发扣牌。
         """
         groups = merge_rows(group_rows(cards))
         hands = [g for g in groups if g.cards and g.bounds[1] > .6]
         hand = hands[0] if len(hands) == 1 else None
-        bottom_cards = self._bottom_region.observe(cards)
+        bottom_cards = self._bottom_region.observe(cards, required)
         regions: dict[str, list[CardBox]] = {"landlord_cards": bottom_cards}
-        if not bottom_cards:
+        if hand is None or (not bottom_cards and len(hand.cards) < 2):
             self._stable = 0
-            return LayoutObservation(regions, "自动布局：等待上方底牌区至少一张牌，暂不记录出牌")
-        if hand is None:
-            self._stable = 0
-            return LayoutObservation(regions, "自动布局：底牌已出现，已开局，等待手牌定位")
+            if not bottom_cards:
+                return LayoutObservation(regions, "自动布局：等待上方底牌区或稳定手牌定位")
+            return LayoutObservation(regions, "自动布局：底牌已出现，等待手牌定位")
         if self._limits is not None and any(n > self._limits.get(k, 0) for k, n in Counter(hand.signature).items()):
             self._stable = 0
             return LayoutObservation(regions, "自动布局：手牌数量不合法，等待识别稳定")
         regions["player_hand"] = hand.cards
-        bottom = CardGroup(bottom_cards)
+        bottom = CardGroup(bottom_cards) if bottom_cards else None
         stable = (self._candidate_bounds is not None
                   and hand.signature == self._candidate
                   and all(abs(a-b) < .025 for a, b in zip(self._candidate_bounds, hand.bounds))
@@ -422,7 +421,8 @@ class AutoLayoutAnalyzer:
         self._stable = self._stable+1 if stable else 1
         self._candidate, self._candidate_bounds = hand.signature, hand.bounds
         if self._stable < required:
-            return LayoutObservation(regions, f"自动布局：已开局，正在定位手牌 {self._stable}/{required}")
+            prefix = "底牌已出现，" if bottom_cards else ""
+            return LayoutObservation(regions, f"自动布局：{prefix}正在定位手牌 {self._stable}/{required}")
         self._hand, self._bottom, self.ready = hand, bottom, True
         self._previous_hand = hand.signature
         observation = self._assign(cards, required, bottom_cards)
@@ -501,11 +501,7 @@ class AutoLayoutAnalyzer:
         hand_top = self._hand.bounds[1]
         hand_cards = [c for c in cards if c.bbox[1] >= hand_top - .55 * self._hand.height]
         self._update_hand_evidence(hand_cards, required)
-        bottom_cards = self._bottom_region.observe(cards) if bottom_cards is None else list(bottom_cards)
-        if not hand_cards and len(cards) - len(bottom_cards) >= 8:
-            self._play_candidates.clear()
-            return LayoutObservation({"landlord_cards": bottom_cards},
-                                     "自动布局：手牌参照丢失，暂停记录；请检查窗口或重新定位")
+        bottom_cards = self._bottom_region.observe(cards, required) if bottom_cards is None else list(bottom_cards)
         regions: dict[str, list[CardBox]] = {"player_hand": hand_cards}
         regions["landlord_cards"] = bottom_cards
         remaining = [c for c in cards if c not in hand_cards and c not in bottom_cards]

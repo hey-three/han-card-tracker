@@ -169,10 +169,17 @@ def _ensure_runtime_config_exists():
 _ensure_runtime_config_exists()
 
 # 加载配置文件
-def load_config():
+def load_config() -> dict[str, object]:
+    """加载运行配置，空文件或损坏格式回退内置默认字典而不覆盖磁盘。
+
+    Returns:
+        可用于初始化运行时常量的配置字典。
+    """
     try:
         with open(CONFIG_PATH, 'r', encoding='utf-8') as f:
             config = yaml.safe_load(f)
+        if not isinstance(config, dict):
+            raise ValueError(f"配置文件不是有效的键值字典: {CONFIG_PATH}")
         return config
     except Exception as e:
         print(f"加载配置文件失败: {e}")
@@ -180,6 +187,8 @@ def load_config():
             try:
                 with open(DEFAULT_CONFIG_PATH, 'r', encoding='utf-8') as f:
                     config = yaml.safe_load(f)
+                if not isinstance(config, dict):
+                    raise ValueError(f"默认配置文件不是有效的键值字典: {DEFAULT_CONFIG_PATH}")
                 print(f"已从打包资源读取默认配置: {DEFAULT_CONFIG_PATH}")
                 return config
             except Exception as e2:
@@ -524,13 +533,26 @@ def save_setting(key: str, value: object) -> None:
 
 
 def runtime_snapshot() -> dict[str, object]:
-    """复制可传入新推理进程的运行配置。
+    """复制可传入新推理进程的运行配置，隔离非当前选中的历史损坏布局。
 
     Returns:
-        标量设置及全部布局的独立快照。
+        标量设置及有效布局（保留当前选中项供精确报错）的独立快照。
     """
     result = {attribute: deepcopy(globals()[attribute]) for attribute, _ in _SETTING_FIELDS.values()}
-    result["WINDOW_LAYOUTS"] = deepcopy(WINDOW_LAYOUTS)
+    filtered_layouts: dict[str, object] = {}
+    if isinstance(WINDOW_LAYOUTS, Mapping):
+        for name, layout in WINDOW_LAYOUTS.items():
+            if not isinstance(name, str) or not name.strip():
+                continue
+            if name == CURRENT_LAYOUT:
+                filtered_layouts[name] = deepcopy(layout)
+                continue
+            try:
+                validate_layout(layout)
+            except (TypeError, ValueError):
+                continue
+            filtered_layouts[name] = deepcopy(layout)
+    result["WINDOW_LAYOUTS"] = filtered_layouts or deepcopy(WINDOW_LAYOUTS)
     return result
 
 

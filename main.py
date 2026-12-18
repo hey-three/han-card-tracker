@@ -8,14 +8,26 @@ from ui.styles import load_qss
 from config.settings import QSS_PATH
 
 
-def _qt_message_handler(msg_type, context, message):
+def _qt_message_handler(msg_type: object, context: object, message: object) -> None:
+    """过滤已知无害字体警告，并在无控制台环境下安全忽略空标准错误流。
+
+    Args:
+        msg_type: Qt 消息级别。
+        context: Qt 日志上下文。
+        message: 日志文本。
+    """
     try:
         msg = str(message)
         if 'QFont::setPointSize' in msg:
             return
     except Exception:
-        pass
-    sys.__stderr__.write(str(message) + "\n")
+        msg = ""
+    stream = getattr(sys, "__stderr__", None) or getattr(sys, "stderr", None)
+    if stream is not None:
+        try:
+            stream.write((msg or str(message)) + "\n")
+        except Exception:
+            pass
 
 
 def main() -> None:

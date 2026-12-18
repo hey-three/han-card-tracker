@@ -110,6 +110,95 @@ class TrackerTests(unittest.TestCase):
         self.feed()
         self.assertEqual(self.tracker.show_cards["left"], [["2"]])
 
+    def test_valid_and_invalid_doudizhu_plays_coverage(self) -> None:
+        """覆盖单张、对子、王炸、三带、四带二、单顺、连对、飞机与典型非法残片。"""
+        from core.games.doudizhu import is_valid_doudizhu_play
+        valid_cases = [
+            ["3"],
+            ["A", "A"],
+            ["小", "大"],
+            ["K", "K", "K"],
+            ["7", "7", "7", "7"],
+            ["J", "J", "J", "4"],
+            ["Q", "Q", "Q", "5", "5"],
+            ["4", "4", "4", "4", "3", "5"],       # 四带两单
+            ["4", "4", "4", "4", "3", "3"],       # 四带二（带同点两单）
+            ["4", "4", "4", "4", "小", "大"],     # 四带二（带大小王）
+            ["4", "4", "4", "4", "3", "3", "5", "5"],  # 四带两对
+            ["8", "8", "8", "8", "9", "9", "9", "9"],  # 四带两对（两对同点）
+            ["3", "4", "5", "6", "7"],
+            ["10", "J", "Q", "K", "A"],
+            ["3", "3", "4", "4", "5", "5"],
+            ["6", "6", "6", "7", "7", "7"],
+            ["6", "6", "6", "7", "7", "7", "3", "4"],
+            ["6", "6", "6", "7", "7", "7", "3", "3", "4", "4"],
+            ["3", "3", "3", "4", "4", "4", "5", "5", "5", "9", "J", "Q"],
+            ["3", "3", "3", "4", "4", "4", "5", "5", "5", "6", "6", "7", "7", "8", "8"],
+        ]
+        for cards in valid_cases:
+            with self.subTest(valid=cards):
+                self.assertTrue(is_valid_doudizhu_play(cards))
+
+        invalid_cases = [
+            [],
+            ["A", "K", "5"],                      # 散牌底牌
+            ["Q", "J", "6"],
+            ["3", "4"],
+            ["8", "7", "6", "5"],                 # 四张残顺
+            ["3", "3", "4", "4"],                 # 两连对残片
+            ["2", "A", "K", "Q", "J"],            # 顺子含2
+            ["小", "大", "A", "K", "Q"],          # 顺子含王
+            ["2", "2", "2", "A", "A", "A"],       # 2不能作飞机主体
+            ["6", "6", "6", "7", "7", "7", "3"],  # 飞机少带
+            ["4", "4", "4", "4", "5"],            # 四带一
+            ["4", "4", "4", "4", "5", "5", "6"],  # 四带三
+            ["3", "3", "3", "3", "3"],            # 超出单副牌上限
+        ]
+        for cards in invalid_cases:
+            with self.subTest(invalid=cards):
+                self.assertFalse(is_valid_doudizhu_play(cards))
+
+    def test_invalid_play_ignored_and_un_cleared_subset_never_re_deducts(self) -> None:
+        """复现9-8-7-6-5边缘漏检成8-7-6-5，以及合法真子集闪烁和补全差集扣牌。"""
+        settings.FRAME_LENGTH = 1
+        self.tracker = DoudizhuTracker()
+        self.feed(1)
+        before_first = dict(self.tracker.remain_cards)
+        # 1) 真实出牌 9-8-7-6-5，中间边缘9漏检变成8-7-6-5（非法）再恢复
+        self.frame["opponent_left"] = ["9", "8", "7", "6", "5"]
+        self.feed(1)
+        self.frame["opponent_left"] = ["8", "7", "6", "5"]
+        self.feed(1)
+        self.frame["opponent_left"] = ["9", "8", "7", "6", "5"]
+        self.feed(1)
+        self.assertEqual(self.tracker.show_cards["left"], [["9", "8", "7", "6", "5"]])
+        self.assertEqual(self.tracker.remain_cards["5"], before_first["5"] - 1)
+        self.assertEqual(self.tracker.remain_cards["9"], before_first["9"] - 1)
+
+        # 2) 未经空帧时，6顺 10-9-8-7-6-5 漏检成仍合法的5顺 9-8-7-6-5，绝不能重扣
+        self.frame["opponent_left"] = []
+        self.feed(1)
+        self.frame["opponent_right"] = ["10", "9", "8", "7", "6", "5"]
+        self.feed(1)
+        after_six = dict(self.tracker.remain_cards)
+        self.frame["opponent_right"] = ["9", "8", "7", "6", "5"]
+        self.feed(1)
+        self.assertEqual(self.tracker.remain_cards, after_six)
+        self.assertEqual(self.tracker.show_cards["right"], [["10", "9", "8", "7", "6", "5"]])
+
+        # 3) 未经空帧时，先漏检出成 9-8-7-6-5，随后补全10成 10-9-8-7-6-5，只补扣差集10
+        self.frame["opponent_right"] = []
+        self.feed(1)
+        self.frame["opponent_right"] = ["J", "10", "9", "8", "7"]
+        self.feed(1)
+        before_complete = dict(self.tracker.remain_cards)
+        self.frame["opponent_right"] = ["Q", "J", "10", "9", "8", "7"]
+        self.feed(1)
+        self.assertEqual(self.tracker.remain_cards["Q"], before_complete["Q"] - 1)
+        for rank in ("J", "10", "9", "8", "7"):
+            self.assertEqual(self.tracker.remain_cards[rank], before_complete[rank])
+        self.assertEqual(self.tracker.show_cards["right"][-1], ["Q", "J", "10", "9", "8", "7"])
+
 
 if __name__ == "__main__":
     unittest.main()

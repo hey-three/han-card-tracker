@@ -24,11 +24,11 @@ RECORDING_REGIONS = ("landlord_cards", "player_hand", "opponent_left", "opponent
 
 
 def stage_selection(layout: Mapping[str, list[float]], recording: bool) -> tuple[list[str], list[tuple[float, float, float, float]]]:
-    """只选择当前用户布局的二区或四区，不携带任何样例牌桌比例。
+    """只选择当前用户布局的二区或五区，不携带任何样例牌桌比例。
 
     Args:
         layout: 当前用户框选的全部区域。
-        recording: 初始手牌是否已扣除。
+        recording: 是否使用包含三家出牌区的五区集合（记牌中或无底牌兜底探测）。
     Returns:
         当前阶段的名称和原始归一化矩形。
     Raises:

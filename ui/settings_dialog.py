@@ -803,14 +803,15 @@ class SettingsDialog(QDialog):
         Args:
             index: 0为自动，1为手动。
         """
-        previous_mode = self._layout_mode
         self._on_layout_mode_changed(index)
         combo = self.combo_auto_layout if index == 0 else self.combo_layout
         if not combo.isEnabled():
             QMessageBox.information(self, '尚无布局', '此模式尚未保存布局，请先点击“新建布局”。')
             return
         name = combo.currentText()
-        if (name != settings.CURRENT_LAYOUT or previous_mode != self._layout_mode) and self.on_layout_change_callback:
+        active_target = getattr(self, '_submitted_layout', settings.CURRENT_LAYOUT)
+        if name != active_target and self.on_layout_change_callback:
+            self._submitted_layout = name
             self.on_layout_change_callback(name)
 
     def _on_auto_layout_changed(self, index: int) -> None:
@@ -820,8 +821,10 @@ class SettingsDialog(QDialog):
             index: 自动布局下拉索引。
         """
         if self.combo_auto_layout.isEnabled() and 0 <= index < self.combo_auto_layout.count():
+            name = self.combo_auto_layout.itemText(index)
+            self._submitted_layout = name
             if self.on_layout_change_callback:
-                self.on_layout_change_callback(self.combo_auto_layout.itemText(index))
+                self.on_layout_change_callback(name)
 
     def _on_layout_changed(self, index: int) -> None:
         """将手动布局下拉项转换为布局名称后交给主窗口处理。
@@ -831,8 +834,10 @@ class SettingsDialog(QDialog):
         """
         if not self.combo_layout.isEnabled() or not 0 <= index < self.combo_layout.count():
             return
+        name = self.combo_layout.itemText(index)
+        self._submitted_layout = name
         if self.on_layout_change_callback:
-            self.on_layout_change_callback(self.combo_layout.itemText(index))
+            self.on_layout_change_callback(name)
 
     def _on_device_changed(self, index):
         """
@@ -950,6 +955,7 @@ class SettingsDialog(QDialog):
         Args:
             selected_name: 已确认的当前布局，不会跨模式塞入另一个列表。
         """
+        self._submitted_layout = selected_name if selected_name is not None else settings.CURRENT_LAYOUT
         for combo, mode, label in ((self.combo_layout, 'manual', '手动'),
                                    (self.combo_auto_layout, 'auto', '自动')):
             names = [name for name, config in settings.WINDOW_LAYOUTS.items()
@@ -1020,15 +1026,20 @@ class SettingsDialog(QDialog):
         index = self.combo_device.findText(device_text)
         self._set_combo_current_safely(self.combo_device, index)
 
-    def set_current_reset_time(self, reset_time):
-        """
-        设置当前重置时间
+    def set_current_reset_time(self, reset_time: float | int) -> None:
+        """设置当前双区域无牌结束时长回显，兼容整数配置并匹配最近选项。
 
-        参数:
-            reset_time: 重置时间（秒）
+        Args:
+            reset_time: 结束时长（秒）。
         """
-        reset_time_text = f"{reset_time}秒"
-        index = self.combo_reset_time.findText(reset_time_text)
+        value = float(reset_time)
+        index = self.combo_reset_time.findText(f"{value:.1f}秒")
+        if index < 0 and self.combo_reset_time.count() > 0:
+            options = [
+                (i, float(self.combo_reset_time.itemText(i).removesuffix("秒")))
+                for i in range(self.combo_reset_time.count())
+            ]
+            index = min(options, key=lambda item: abs(item[1] - value))[0]
         self._set_combo_current_safely(self.combo_reset_time, index)
 
     def set_current_frame_length(self, frame_length):
@@ -1150,15 +1161,20 @@ class SettingsDialog(QDialog):
         index = self.combo_model.findText(model_name)
         self._set_combo_current_safely(self.combo_model, index)
 
-    def set_current_confidence(self, confidence: float):
-        """设置当前 YOLO 置信度阈值。"""
-        text = str(confidence)
-        index = self.combo_confidence.findText(text)
-        if index < 0:
-            # 找最接近的
-            values = [0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9]
-            closest = min(values, key=lambda v: abs(v - confidence))
-            index = self.combo_confidence.findText(str(closest))
+    def set_current_confidence(self, confidence: float) -> None:
+        """设置当前 YOLO 置信度阈值回显，仅在实际下拉项中匹配最近值。
+
+        Args:
+            confidence: 0~1 的置信度阈值。
+        """
+        value = float(confidence)
+        index = self.combo_confidence.findText(f"{value:g}")
+        if index < 0 and self.combo_confidence.count() > 0:
+            options = [
+                (i, float(self.combo_confidence.itemText(i)))
+                for i in range(self.combo_confidence.count())
+            ]
+            index = min(options, key=lambda item: abs(item[1] - value))[0]
         self._set_combo_current_safely(self.combo_confidence, index)
 
     def refresh_model_list(self, selected_name=None):

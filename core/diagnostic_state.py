@@ -5,7 +5,6 @@ from copy import deepcopy
 from typing import cast
 
 from core.base_tracker import BaseCardTracker
-from core.games.doudizhu import BOTTOM_START_FRAMES
 
 
 def tracker_snapshot(tracker: BaseCardTracker) -> dict[str, object]:
@@ -53,7 +52,7 @@ def decision_reasons(before: dict[str, object], after: dict[str, object], data: 
         result.append({'code': 'game_started'})
     elif after['state'] == 0 and data.get('landlord_cards') and 'landlord_cards' in known:
         result.append({'code': 'bottom_start_pending', 'observed': after.get('bottom_start_frames', 0),
-                       'required': BOTTOM_START_FRAMES})
+                       'required': required})
     if before['state'] != 2 and after['state'] == 2:
         result.append({'code': 'initial_hand_deducted', 'cards': after['initial_hand']})
     if not before['awaiting_next_round'] and after['awaiting_next_round']:

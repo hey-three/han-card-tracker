@@ -55,14 +55,35 @@ class BottomRegionTests(unittest.TestCase):
         self.assertFalse(region.learned)
         self.assertEqual(region.bounds, (.15, 0., .85, .25))
 
+    def test_bottom_region_learning_follows_configured_frame_length(self) -> None:
+        """底牌框高度锁定所需帧数随 confirm_frames / FRAME_LENGTH 变化，不再写死两帧。"""
+        first = CardBox('A', (.7, .07, .73, .11))
+        for required in (1, 3, 4):
+            with self.subTest(required=required):
+                region = BottomRegion()
+                for _ in range(required - 1):
+                    region.observe([first], required)
+                    self.assertFalse(region.learned)
+                region.observe([first], required)
+                self.assertTrue(region.learned)
+                self.assertAlmostEqual(region.bounds[3], .13)
+
     def test_same_frame_calibration_does_not_count_as_two_observations(self) -> None:
-        """FRAME_LENGTH=1时校准转跟踪仍只推进一次区域学习。"""
+        """校准同帧转跟踪只推进一次底牌学习，不会在同帧重复计数。"""
         analyzer = AutoLayoutAnalyzer()
-        analyzer.observe(opening(), (1000, 800), 1)
-        self.assertTrue(analyzer.ready)
+        analyzer.observe(opening(), (1000, 800), 2)
+        self.assertFalse(analyzer.ready)
+        self.assertEqual(analyzer._bottom_region._frames, 1)
         self.assertEqual(analyzer.bottom_region[3], .25)
-        analyzer.observe(opening(), (1000, 800), 1)
+        analyzer.observe(opening(), (1000, 800), 2)
+        self.assertTrue(analyzer.ready)
         self.assertLess(analyzer.bottom_region[3], .25)
+        from unittest.mock import patch
+        one_frame = AutoLayoutAnalyzer()
+        with patch.object(one_frame._bottom_region, 'observe', wraps=one_frame._bottom_region.observe) as spy:
+            one_frame.observe(opening(), (1000, 800), 1)
+        self.assertTrue(one_frame.ready)
+        self.assertEqual(spy.call_count, 1)
 
     def test_resize_and_round_reset_relearn_only_bottom_geometry_as_needed(self) -> None:
         """等比尺寸变化保留牌桌几何但重学底牌高度，新局/显式重置也重学。"""
@@ -72,6 +93,8 @@ class BottomRegionTests(unittest.TestCase):
         self.assertLess(analyzer.bottom_region[3], .25)
         analyzer.observe(opening(), (2000, 1600), 3)
         self.assertTrue(analyzer.ready)
+        self.assertEqual(analyzer.bottom_region[3], .25)
+        analyzer.observe(opening(), (2000, 1600), 3)
         self.assertEqual(analyzer.bottom_region[3], .25)
         analyzer.observe(opening(), (2000, 1600), 3)
         self.assertLess(analyzer.bottom_region[3], .25)
@@ -89,7 +112,7 @@ class BottomRegionTests(unittest.TestCase):
             self.assertIn('three', [c.name for c in observation.regions['landlord_cards']], entry['frame_id'])
             if learned is not None:
                 self.assertEqual(analyzer.bottom_region, learned)
-            if entry['frame_id'] == 2881:
+            if entry['frame_id'] == 2885:
                 learned = analyzer.bottom_region
             metadata = preview_regions({}, observed=observation.regions,
                                        search=analyzer.preview_search_regions,

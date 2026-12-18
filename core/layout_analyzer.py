@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from math import isfinite
 from typing import Dict, List, Tuple, cast
 
 from config.settings import LayoutConfig
@@ -114,7 +115,11 @@ class LayoutAnalyzer:
         if len(boxes) != len(classes):
             raise ValueError("检测框和类别数量不一致")
         for box, class_id in zip(boxes, classes):
+            if len(box) != 4 or not all(isfinite(v) for v in (*box, class_id)):
+                continue
             x1, y1, x2, y2 = box
+            if not (x1 < x2 and y1 < y2):
+                continue
             cx, cy = (x1+x2)/(2*width), (y1+y2)/(2*height)
             for key, (a, b, c, d) in layout.items():
                 if a <= cx <= c and b <= cy <= d:

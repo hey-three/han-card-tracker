@@ -288,6 +288,41 @@ class AutoLayoutTests(unittest.TestCase):
         self.assertFalse(controller.layout_analyzer.ready)
         self.assertEqual(sum(controller.tracker.remain_cards.values()), 54)
 
+    def test_endgame_empty_hand_with_eight_or_more_table_cards_records_and_ends(self) -> None:
+        """本家出完手牌且桌面仍有八张以上出牌或摊牌时，不应误判手牌参照丢失。"""
+        final_straight = row(["seven", "eight", "nine", "ten", "J", "Q", "K", "A"], .28, .57, .035)
+        bottom = self.cards[-3:]
+        observation = self.feed(bottom + final_straight)
+        self.assertEqual(observation.regions["player_hand"], [])
+        self.assertEqual(len(observation.regions["player_played"]), 8)
+        self.assertEqual(self.tracker.show_cards["self"], [["7", "8", "9", "10", "J", "Q", "K", "A"]])
+
+    def test_uncalibrated_round_end_clears_learned_bottom_region(self) -> None:
+        """手牌尚未完成定位即结束本局时，已锁定的底牌高度必须在局间重置。"""
+        config = settings.validate_layout({"window_title": "Game", "mode": "auto", "layout": {}})
+        with patch.object(settings, "WINDOW_LAYOUTS", {"Auto": config}), patch.multiple(
+            settings, FRAME_LENGTH=3, RESET_TIME=0.01,
+        ), patch.object(
+            GameController, "_create_inferencer", return_value=Mock(),
+        ), patch("core.game_controller.ScreenCapture") as capture:
+            capture.return_value.capture_window.return_value = Image.new("RGB", (1000, 800))
+            controller = GameController("Auto")
+            from core.frame_packing import Detection
+            from test_packed_pipeline import raw_result
+            bottom_only = [Detection("A", (430., 80., 465., 108.))]
+            controller.yolo_inferencer.detect.return_value = (raw_result(bottom_only), 1.)
+            for _ in range(3):
+                controller.detect()
+            assert isinstance(controller.layout_analyzer, AutoLayoutAnalyzer)
+            self.assertFalse(controller.layout_analyzer.ready)
+            self.assertLess(controller.layout_analyzer.bottom_region[3], .25)
+            controller.yolo_inferencer.detect.return_value = (raw_result([]), 1.)
+            with patch("core.games.doudizhu.monotonic", side_effect=[0.0, 0.02, 0.04]):
+                for _ in range(3):
+                    controller.detect()
+            self.assertTrue(controller.tracker.awaiting_next_round)
+            self.assertEqual(controller.layout_analyzer.bottom_region[3], .25)
+
 
 if __name__ == "__main__":
     unittest.main()

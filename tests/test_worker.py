@@ -227,5 +227,18 @@ class WorkerTests(unittest.TestCase):
         previous_result.close.assert_called_once()
 
 
+    def test_worker_crash_during_pending_setting_notifies_failure_to_rollback_ui(self) -> None:
+        """设置命令尚未回执时子进程异常崩溃，必须通知失败以回退设置界面显示。"""
+        coordinator = SettingsController(self.worker)
+        save, failure = Mock(), Mock()
+        coordinator.failed.connect(failure)
+        coordinator.apply(save, lambda: self.worker.switch_model("11s960"), setting=("yolo_model_name", "11s960"))
+        self.assertEqual(coordinator.value_for_display("yolo_model_name", "11n960"), "11s960")
+        self.worker.fail("child crashed")
+        save.assert_not_called()
+        failure.assert_called_once()
+        self.assertEqual(coordinator.value_for_display("yolo_model_name", "11n960"), "11n960")
+
+
 if __name__ == "__main__":
     unittest.main()

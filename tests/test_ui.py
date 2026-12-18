@@ -568,5 +568,42 @@ class UITests(unittest.TestCase):
         self.assertEqual(self.window.title_bar.status_label.toolTip(), before)
 
 
+    def test_clicking_empty_mode_then_back_does_not_retrigger_current_layout(self) -> None:
+        """点过尚无布局的空模式后再点回当前模式，不应误提交切换重置正在进行的牌局。"""
+        layouts = {'手动一': next(value for value in settings.WINDOW_LAYOUTS.values() if value.get('mode') != 'auto')}
+        calls: list[str] = []
+        with patch.object(settings, 'WINDOW_LAYOUTS', layouts), patch.object(settings, 'CURRENT_LAYOUT', '手动一'):
+            dialog = SettingsDialog(self.window, on_layout_change_callback=calls.append)
+            self.addCleanup(dialog.close)
+            with patch('ui.settings_dialog.QMessageBox.information'):
+                dialog.btn_layout_auto.click()
+            dialog.btn_layout_manual.click()
+            self.assertEqual(calls, [])
+
+    def test_reset_time_and_confidence_display_handle_integer_and_out_of_range_values(self) -> None:
+        """整数结束时长和高置信度配置都能回显到有效下拉项，不错位到首项。"""
+        dialog = SettingsDialog(self.window)
+        self.addCleanup(dialog.close)
+        dialog.set_current_reset_time(3)
+        self.assertEqual(dialog.combo_reset_time.currentText(), '3.0秒')
+        dialog.set_current_confidence(0.95)
+        self.assertEqual(dialog.combo_confidence.currentText(), '0.8')
+
+    def test_qt_message_handler_tolerates_none_stderr_and_release_excludes_onnx_cache(self) -> None:
+        """无控制台空标准流下Qt日志处理器不崩溃，打包脚本不收录机器导出的best.onnx。"""
+        import sys
+        import tempfile
+        from pathlib import Path
+        import main as app_main
+        from scripts import build_release
+        with patch.object(sys, '__stderr__', None), patch.object(sys, 'stderr', None):
+            app_main._qt_message_handler(None, None, 'Qt runtime warning')
+        with tempfile.TemporaryDirectory(dir='tests/.tmp') as temp_dir:
+            staging = Path(temp_dir) / 'inputs'
+            recorded = build_release.prepare_inputs(staging)
+            self.assertTrue(all(not str(item['file']).endswith('.onnx') for item in recorded))
+            self.assertEqual(list((staging / 'yolo/weights').rglob('*.onnx')), [])
+
+
 if __name__ == "__main__":
     unittest.main()

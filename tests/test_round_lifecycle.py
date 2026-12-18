@@ -66,7 +66,8 @@ class RoundLifecycleTests(unittest.TestCase):
         self.controller.screen_capture.capture_window.return_value = self.image if captured else None
         for _ in range(count):
             if self.manual_plan is not None:
-                recording = self.tracker.state == settings.STARTED_RECORD_CARD
+                recording = (self.tracker.state == settings.STARTED_RECORD_CARD
+                             or self.tracker.needs_opening_table_scan)
                 names, regions, _ = stage_regions(self.controller.layout_config['layout'], recording)
                 scales = self.controller.packed_pipeline.scale_weights(self.image.size, self.controller.layout_config['layout'], names)
                 key = (recording, tuple(scales))
@@ -202,15 +203,15 @@ class RoundLifecycleTests(unittest.TestCase):
                 recorder.close()
 
     def test_two_bottom_frames_start_before_hand_confirmation(self) -> None:
-        """底牌第二帧才开局并开始手牌累计，空手牌不能通过。"""
+        """底牌按 FRAME_LENGTH 连续确认开局，空手牌不首扣，手牌稳定满 FRAME_LENGTH 帧才首扣。"""
         for manual in (False, True):
             with self.subTest(manual=manual):
                 if manual:
                     self.use_manual_layout()
                 self.controller.reset()
-                self.feed([], 1)
-                self.assertEqual(self.tracker.state, settings.WAIT_BEGIN)
                 self.feed([], 2)
+                self.assertEqual(self.tracker.state, settings.WAIT_BEGIN)
+                self.feed([], 1)
                 self.assertEqual(self.tracker.state, settings.HAS_STARTED)
                 self.feed([], 3)
                 self.assertEqual(self.tracker.state, settings.HAS_STARTED)
@@ -236,22 +237,19 @@ class RoundLifecycleTests(unittest.TestCase):
                     self.assertEqual(sum(self.tracker.remain_cards.values()), 54-count)
 
     def test_middle_flip_without_top_bottom_never_starts_or_records(self) -> None:
-        """手牌齐全且中部三张翻牌稳定，也不能在上方底牌到位前扣牌或记出牌。"""
+        """无底牌时单有 17 张叫地主或非法三张散牌均不提前扣牌；出现合法对手出牌时才兜底开局。"""
         for manual in (False, True):
             if manual:
                 self.use_manual_layout()
             self.controller.reset()
-            self.feed(self.hand + row(["A", "K", "Q"], .22, .37), 8, bottom=[])
+            self.feed(self.hand + row(["A", "K", "Q"], .22, .37), 6, bottom=[])
             self.assertEqual(self.tracker.state, settings.WAIT_BEGIN)
             self.assertEqual(sum(self.tracker.remain_cards.values()), 54)
             self.assertTrue(all(not cards for cards in self.tracker.show_cards.values()))
-            self.feed(self.hand, 1)
-            self.assertEqual(self.tracker.state, settings.WAIT_BEGIN)
-            self.feed(self.hand, 1)
-            self.assertEqual(self.tracker.state, settings.HAS_STARTED)
-            self.feed(self.hand, 2)
-            self.assertEqual(sum(self.tracker.remain_cards.values()), 37)
-            self.assertEqual(self.tracker.show_cards["left"], [])
+            self.feed(self.hand + row(["A", "K", "Q", "J", "ten"], .22, .37), 3, bottom=[])
+            self.assertEqual(self.tracker.state, settings.STARTED_RECORD_CARD)
+            self.assertEqual(sum(self.tracker.remain_cards.values()), 32)
+            self.assertEqual(self.tracker.show_cards["left"], [["A", "K", "Q", "J", "10"]])
 
     def test_bottom_count_or_class_changes_do_not_require_three_identical_cards(self) -> None:
         """底牌的一、二、三张及类别变化都只按存在性判断。"""
@@ -289,6 +287,8 @@ class RoundLifecycleTests(unittest.TestCase):
             self.feed([], 1, bottom=[])
             self.assertEqual((self.tracker.remain_cards, self.tracker.show_cards), old)
             self.feed([], 2)
+            self.assertEqual((self.tracker.remain_cards, self.tracker.show_cards), old)
+            self.feed([], 1)
             self.assertEqual(self.tracker.state, settings.HAS_STARTED)
             self.assertEqual(sum(self.tracker.remain_cards.values()), 54)
             self.assertTrue(all(not cards for cards in self.tracker.show_cards.values()))
@@ -333,7 +333,7 @@ class RoundLifecycleTests(unittest.TestCase):
     def test_end_applies_even_before_hand_has_been_confirmed(self) -> None:
         """已经看到底牌开局且底牌、手牌均空时仍能进入等待。"""
         self.controller.reset()
-        self.feed([], 2)
+        self.feed([], 3)
         self.assertEqual(self.tracker.state, settings.HAS_STARTED)
         self.feed([], 3, bottom=[])
         self.assertTrue(self.tracker.awaiting_next_round)
@@ -403,16 +403,18 @@ class RoundLifecycleTests(unittest.TestCase):
         self.controller.yolo_inferencer.detect_packed.assert_not_called()
 
     def test_before_bottom_appears_only_opening_tiles_are_inferred(self) -> None:
-        """有手牌但无底牌时连续多帧仍只推理两区，不能偷偷复查原图。"""
+        """无底牌且无人出牌时手动拼图先二区再五区探测桌面，但绝不偷偷回退整图或提前扣牌。"""
         self.use_manual_layout()
         self.controller.reset()
         self.controller.yolo_inferencer.reset_mock()
         settings.SHOW_CURRENT_SCREENSHOT = True
-        self.feed(self.hand + row(['K'], .22, .37), 6, bottom=[])
+        self.feed(self.hand, 1, bottom=[])
+        self.assertEqual(self.controller.last_performance['region_count'], 2.)
+        self.feed(self.hand, 5, bottom=[])
         self.assertEqual(self.tracker.state, settings.WAIT_BEGIN)
         self.controller.yolo_inferencer.detect.assert_not_called()
         self.assertEqual(self.controller.yolo_inferencer.detect_packed.call_count, 6)
-        self.assertEqual(self.controller.last_performance['region_count'], 2.)
+        self.assertEqual(self.controller.last_performance['region_count'], 5.)
         self.assertEqual(Image.open(BytesIO(self.controller.last_screenshot_jpeg)).size, PACKED_INPUT_SIZE)
 
     def test_empty_and_unknown_opening_results_never_infer_full_frame(self) -> None:
@@ -438,15 +440,15 @@ class RoundLifecycleTests(unittest.TestCase):
         self.assertEqual(self.controller.packed_pipeline.route, '手动布局原图')
 
     def test_manual_switches_two_to_five_regions_after_initial_deduction(self) -> None:
-        """已开局但手牌未稳定仍用二区；扣牌后五区继续检测手牌。"""
+        """有底牌开局但手牌未稳定仍用二区；扣牌后五区继续检测手牌。"""
         self.use_manual_layout()
         self.controller.reset()
-        self.feed(self.hand, 1)
+        self.feed([], 2)
         self.assertEqual(self.tracker.state, settings.WAIT_BEGIN)
-        self.feed(self.hand, 1)
+        self.feed([], 1)
         self.assertEqual(self.tracker.state, settings.HAS_STARTED)
         self.assertIn("2 区", self.controller.packed_pipeline.route)
-        self.feed(self.hand, 2)
+        self.feed(self.hand, 3)
         self.assertEqual(self.tracker.state, settings.STARTED_RECORD_CARD)
         self.feed(self.hand, 1)
         self.assertIn("5 区", self.controller.packed_pipeline.route)

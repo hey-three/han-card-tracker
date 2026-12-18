@@ -204,6 +204,29 @@ class SettingsTests(unittest.TestCase):
         self.assertIn(current, settings.WINDOW_LAYOUTS)
         self.assertNotIn("new", settings.WINDOW_LAYOUTS)
 
+    def test_empty_config_file_falls_back_to_default_dict_on_load(self) -> None:
+        """空配置文件加载时回退内置默认字典，不返回None引发启动崩溃。"""
+        self.path.write_text("", encoding="utf-8")
+        with patch.object(settings, "DEFAULT_CONFIG_PATH", str(self.path)):
+            loaded = settings.load_config()
+        self.assertIsInstance(loaded, dict)
+        self.assertIn("window_layouts", loaded)
+
+    def test_runtime_snapshot_skips_unused_corrupt_layout_but_keeps_selected_corrupt(self) -> None:
+        """未选中的历史损坏布局不阻塞子进程快照应用，当前选中布局损坏仍明确报错。"""
+        valid = {"window_title": "Auto", "mode": "auto", "layout": {}}
+        broken = {"window_title": "", "mode": "manual", "layout": {}}
+        with patch.object(settings, "WINDOW_LAYOUTS", {"好布局": valid, "坏旧布局": broken}), \
+                patch.object(settings, "CURRENT_LAYOUT", "好布局"):
+            snap = settings.runtime_snapshot()
+            self.assertEqual(list(snap["WINDOW_LAYOUTS"].keys()), ["好布局"])
+            settings.apply_runtime_settings(snap)
+        with patch.object(settings, "WINDOW_LAYOUTS", {"好布局": valid, "坏当前": broken}), \
+                patch.object(settings, "CURRENT_LAYOUT", "坏当前"):
+            snap_bad = settings.runtime_snapshot()
+            with self.assertRaises(ValueError):
+                settings.apply_runtime_settings(snap_bad)
+
 
 if __name__ == "__main__":
     unittest.main()
