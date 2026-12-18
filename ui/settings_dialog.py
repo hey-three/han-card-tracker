@@ -1196,10 +1196,17 @@ class SettingsDialog(QDialog):
         about_layout.setContentsMargins(20, 20, 20, 20)
         about_layout.setSpacing(15)
 
-        # 添加标题
+        # 添加标题与当前版本
+        from config.version import APP_VERSION_TAG
+
         title_label = QLabel("关于 Han 记牌器")
         title_label.setStyleSheet("font-size: 14px; font-weight: bold;")
         about_layout.addWidget(title_label)
+
+        version_label = QLabel(f"当前版本：{APP_VERSION_TAG}")
+        version_label.setObjectName("AboutVersion")
+        version_label.setStyleSheet("font-size: 12px;")
+        about_layout.addWidget(version_label)
 
         # 添加描述文字
         description_label = QLabel()
@@ -1228,7 +1235,7 @@ class SettingsDialog(QDialog):
             label.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
             label.setOpenExternalLinks(True)
             label.setStyleSheet('font-size: 12px;')
-        about_layout.insertWidget(1, guide_label)
+        about_layout.insertWidget(2, guide_label)
         about_layout.addWidget(project_label)
         about_layout.addWidget(contact_label)
         about_layout.addWidget(qq_group_label)

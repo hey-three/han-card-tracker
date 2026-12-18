@@ -329,7 +329,7 @@ class GameController:
                                      preview_ms=preview_ms,
                                      layout_save_ms=(finished-detected)*1000-preview_ms, pipeline_ms=(finished-started)*1000)
         if settings.DEBUG_MODE:
-            print(f"[V4.3] {self.packed_pipeline.route} {self.last_performance}")
+            print(f"[Pipeline] {self.packed_pipeline.route} {self.last_performance}")
         if trace and not trace.cancelled:
             try:
                 trace.payload.update(region_boxes=deepcopy(region_boxes), selected_regions=list(names),

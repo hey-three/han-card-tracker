@@ -32,7 +32,7 @@
 ## 5. 记牌契约
 
 - 开局与稳定确认统一遵循设置FRAME_LENGTH（无硬编码两帧）：有底牌主通道要求底牌区连续FRAME_LENGTH帧有任意牌（不比较牌面或张数）进HAS_STARTED，非空合法手牌连续FRAME_LENGTH帧一致后首扣进STARTED_RECORD_CARD（不限17/20张，空手牌不能通过）。无底牌守恒兜底通道（底牌过小漏检时）：地主系支持手牌稳定20张、或秒出首手后剩余手牌与本家出牌均稳定满FRAME_LENGTH帧且张数和为20（含曾见单帧合法20张及对应差集本家出牌、随后剩余手牌稳满FRAME_LENGTH帧的子集印证）；农民系支持稳定17张（或秒跟首手后剩余手牌与本家出牌均稳定且和为17）且上/下家出牌非空稳定满FRAME_LENGTH帧（叫地主单有17张无对手出牌不提前扣牌）。空/未知/暂停中断开局计数；首扣后无17→20事后补扣。
-- remain_cards只排除本家首次确认手牌及已确认的对手出牌。本家后续任何出牌只记历史，不补扣、不重扣、不反推初始手牌；用户已明确撤回累计出牌补扣。底牌不另扣。has_found_empty维护连续两手相同牌的空区过渡。出牌确认及无底牌兜底出牌门禁均须通过斗地主合法牌型校验（含四带二两单/两对、单顺/连对/飞机等，由core/games/doudizhu.py#is_valid_doudizhu_play校验）；未经过空区时，上一手的真子集视为边缘漏检闪烁不重复扣牌，超集补全仅更新原记录并补扣差集。
+- remain_cards只排除本家首次确认手牌及已确认的对手出牌。本家后续任何出牌只记历史，不补扣、不重扣、不反推初始手牌；用户已明确撤回累计出牌补扣。底牌不另扣。has_found_empty需连续FRAME_LENGTH帧全空，维护连续两手相同牌的空区过渡；has_seen_empty_frame在出现至少1帧明确已知为空时立即置真（未知帧不置真），并与同牌重出独立解耦。出牌确认及无底牌兜底出牌门禁均须通过斗地主合法牌型校验（总张数≤20，含四带二两单/两对、单顺/连对/飞机等，由core/games/doudizhu.py#is_valid_doudizhu_play校验）；仅在自上一手以来从未出现任何明确空帧（has_seen_empty_frame为False）时，上一手的真子集视为边缘漏检闪烁不重复扣牌，超集补全仅更新原记录并补扣差集；一旦出现过至少1帧明确空帧，后续稳定新牌组不再走真子集/超集归并。
 - frame_caches只保留最新阈值帧；阈值变小时下一帧即可确认，变大需等足够帧。
 - 连续确认与已记录牌组比较使用Counter，比较牌点及张数而非排列；显示保持画面阅读顺序，先上行再下行、每行从左到右。自动布局as_boxes复用group_rows，不能再按类别名排序输出；手动布局按框左沿排序。空区过渡仍控制连续相同牌组的再次确认。
 - 底牌区无牌但本家手牌区仍有牌时继续记牌；底牌和本家手牌都已知为空连续max(3,FRAME_LENGTH)帧且持续RESET_TIME秒才内部结束。同帧模型复查只算一次。未知、截图失败、暂停/恢复中断累计。
@@ -91,14 +91,14 @@
 
 ## 9. 验证与提交边界
 
-- Windows发布由scripts/build_release.py及scripts/packaging/han_tracker.spec生成，CPU与CPU/GPU必须使用不同PyTorch轮子。CPU运行钩子在导入配置前声明CPU_ONLY_BUILD，设备仅CPU且拒绝cuda；CPU/GPU保留两种选择。冻结入口先freeze_support再导入Qt并处理windowed空标准流。环境和产物均在artifacts/并忽略Git；发布使用独立默认配置，关闭诊断/预览并选原图，不复制个人配置/诊断/日志/模型机器缓存。需实际冻结EXE验证Qt资源、Worker与spawn模型调用，再上传两包及SHA256，核对下载后删除用户指定旧Release；不额外删历史Git标签。
-
-- V4.3.3发布纳入此前本地预览、设置继续识别、检测去重及模型回退改动；用户已明确要求新建V4.3.3并合并main，本地同步。预览标签统一上/下/本/底/手，默认495逻辑像素。自动底牌框必须原样显示bottom_region实际判断边界，空区也显示；只有尚未定位手牌保留search:示意，不得再用宽泛底牌示意替代真实范围。拼图按实际Plan标裁片名称。
+- 版本号单一真源为config/version.py（APP_VERSION/APP_VERSION_TAG，当前v0.5.0），采用标准三段语义化版本vMAJOR.MINOR.PATCH，供打包脚本与界面关于页共用；后续发布仅维护main分支与小写vX.Y.Z标签，不新建版本号分支。
+- Windows发布由scripts/build_release.py及scripts/packaging/han_tracker.spec生成，CPU与CPU/GPU必须使用不同PyTorch轮子。CPU运行钩子在导入配置前声明CPU_ONLY_BUILD，设备仅CPU且拒绝cuda；CPU/GPU保留两种选择。冻结入口先freeze_support再导入Qt并处理windowed空标准流。环境和产物均在artifacts/并忽略Git；发布使用独立默认配置，关闭诊断/预览并选原图，不复制个人配置/诊断/日志/模型机器缓存。需实际冻结EXE验证Qt资源、Worker与spawn模型调用，再上传两包及SHA256。
+- 预览标签统一上/下/本/底/手，默认495逻辑像素。自动底牌框必须原样显示bottom_region实际判断边界，空区也显示；只有尚未定位手牌保留search:示意，不得再用宽泛底牌示意替代真实范围。拼图按实际Plan标裁片名称。
 - core/detection_filter.py在原图坐标恢复后、区域解析前统一过滤同位置候选：IoU≥0.65通常取最高置信度，同分保留先出现者；J与大小王同位置或符合竖排内嵌字母几何时优先大小王，不额外增加大小王置信度门槛。不同位置相同点数保留。拼图异类完整候选保留到统一过滤器，不再仅因类别冲突回退；内部残片仍优先完整副本，不能拿残片高分替代完整牌。原始调用证据保留；final_boxes为过滤后结果，visual_filter记录duplicate_detections_resolved、策略与移除项，visual_filter_ms包含于布局阶段。不钳制剩余计数，不恢复本家出牌补扣。
 
 - 回归：python -X faulthandler -B -m unittest discover -s tests -v；doctest见排查文档。常规测试不加载真实模型，Qt offscreen；配置测试仅tests/.tmp，主动销毁窗口/DeferredDelete防跨测试遗留事件。原生窗口、截图和DPI测试另以windows平台执行。
 - 模型、真实截图、GPU/静态后端、打包与Android需分别验收；不要把单测、真实spawn测试或静态图调用说成完整实战。依赖锁定环境与既有本机验证环境不同。
-- 通常不提交个人配置与权重替换。本次用户明确授权：以E盘最新版本整理、完整回归后上传V4.3.3并合并main，config/config.yaml与yolo/weights的模型/配置/目录调整也一并上传，取代此前仅本地及排除项约定。
+- 通常不提交个人配置与权重替换；需同步config/config.yaml或yolo/weights时应先取得用户明确授权。
 - 诊断、日志、tmp参考图、tests/.tmp、games_images、布局参考图、本地编辑器及导出工作区/机器校验缓存仍不提交，也不因清理文档删除用户现有材料。二维码使用原images/QR.png，README直接展示并保留SUPPORT.md入口。
 - 保留诊断按局目录、可配置磁盘额度及8帧/64MiB内存与压力自动恢复。本家出牌补扣仍已撤回，首扣缺张原因保持待查。
 - 模型导出在所选PT同目录，加载提示独立于busy与请求回执。InferenceWorker.is_loading_model/model_loading_changed只服务提示，启动及所有模型/设备请求完成前保持；普通布局提示开关不隐藏加载，故障优先。

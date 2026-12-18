@@ -43,7 +43,8 @@ class BaseCardTracker(ABC):
         state: 当前状态（WAIT_BEGIN / HAS_STARTED / STARTED_RECORD_CARD）。
         frame_caches: 各区域帧缓存字典，key 为区域名，value 为帧列表。
         show_cards: 各出牌区域已确认的出牌记录字典。
-        has_found_empty: 各出牌区域是否曾检测到空帧。
+        has_found_empty: 各出牌区域是否已连续满 FRAME_LENGTH 帧检测到空帧（用于同牌重出过渡）。
+        has_seen_empty_frame: 各出牌区域自上次稳定出牌以来是否出现过至少 1 帧明确空帧（用于解除真子集/超集归并）。
         remain_cards: 各牌点剩余数量字典。
         no_target_time: 上次检测到有效目标的时间戳。
         _last_yolo_ms: 最近一次 YOLO 推理耗时（毫秒）。
@@ -71,6 +72,9 @@ class BaseCardTracker(ABC):
         self.has_found_empty: dict[str, bool] = {
             z["key"]: False for z in settings.PLAYED_ZONES
         }
+        self.has_seen_empty_frame: dict[str, bool] = {
+            z["key"]: False for z in settings.PLAYED_ZONES
+        }
 
     def translate_boxes_to_cards(
         self, region_boxes: Mapping[str, Sequence[Mapping[str, object]]],
@@ -96,6 +100,7 @@ class BaseCardTracker(ABC):
         self.frame_caches = {r["key"]: [] for r in settings.LAYOUT_REGIONS}
         self.show_cards = {z["key"]: [] for z in settings.PLAYED_ZONES}
         self.has_found_empty = {z["key"]: False for z in settings.PLAYED_ZONES}
+        self.has_seen_empty_frame = {z["key"]: False for z in settings.PLAYED_ZONES}
         self.remain_cards = settings.TOTAL_CARDS.copy()
 
     def _presses_one_frame(
@@ -230,12 +235,16 @@ class BaseCardTracker(ABC):
         return bool(cards)
 
     def _process_all_played_zones(self) -> None:
-        """处理所有出牌区域的确认出牌；忽略非法牌型，避免未清场时残缺/补全重复扣牌。"""
+        """处理所有出牌区域的确认出牌；忽略非法牌型，仅在未出现任何明确空帧时启用真子集/超集防重扣。"""
         for zone in settings.PLAYED_ZONES:
             key = zone["key"]
             region_key = zone["region"]
             cache = self.frame_caches.get(region_key, [])
             show = self.show_cards[key]
+
+            # 只要观测到至少 1 帧明确已知为空，就解除上一手的真子集/超集归并；未知帧缓存已清空不会误触发。
+            if cache and len(cache[-1]) == 0:
+                self.has_seen_empty_frame[key] = True
 
             if not self._check_card(cache):
                 continue
@@ -243,6 +252,7 @@ class BaseCardTracker(ABC):
             current = cache[-1]
             if len(current) == 0:
                 self.has_found_empty[key] = True
+                self.has_seen_empty_frame[key] = True
                 self.process_played_cards(key, current)
                 continue
 
@@ -252,25 +262,29 @@ class BaseCardTracker(ABC):
             if len(show) == 0 or self.has_found_empty[key]:
                 show.append(list(current))
                 self.has_found_empty[key] = False
+                self.has_seen_empty_frame[key] = False
                 self.process_played_cards(key, current)
                 continue
 
             prev_counter = Counter(show[-1])
             curr_counter = Counter(current)
             if curr_counter == prev_counter:
+                self.has_seen_empty_frame[key] = False
                 continue
-            if not (curr_counter - prev_counter):
-                # 桌面尚未清场时出现上一手的真子集，属于同手牌边缘漏检，不重复记牌或扣牌。
-                continue
-            if not (prev_counter - curr_counter):
-                # 同手牌先漏检后补全且未经过空帧，只更新原记录并补扣差集张数。
-                diff = list((curr_counter - prev_counter).elements())
-                show[-1] = list(current)
-                self.process_played_cards(key, diff)
-                continue
+            if not self.has_seen_empty_frame[key]:
+                if not (curr_counter - prev_counter):
+                    # 自上一手起从未出现空帧且新牌组为真子集，属于同手牌边缘漏检，不重复记牌或扣牌。
+                    continue
+                if not (prev_counter - curr_counter):
+                    # 同手牌先漏检后补全且未出现空帧，只更新原记录并补扣差集张数。
+                    diff = list((curr_counter - prev_counter).elements())
+                    show[-1] = list(current)
+                    self.process_played_cards(key, diff)
+                    continue
 
             show.append(list(current))
             self.has_found_empty[key] = False
+            self.has_seen_empty_frame[key] = False
             self.process_played_cards(key, current)
 
     def run_game(

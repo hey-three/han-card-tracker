@@ -153,6 +153,8 @@ class TrackerTests(unittest.TestCase):
             ["4", "4", "4", "4", "5"],            # 四带一
             ["4", "4", "4", "4", "5", "5", "6"],  # 四带三
             ["3", "3", "3", "3", "3"],            # 超出单副牌上限
+            ["3", "3", "4", "4", "5", "5", "6", "6", "7", "7", "8", "8",
+             "9", "9", "10", "10", "J", "J", "Q", "Q", "K", "K"],  # 超过20张单手上限
         ]
         for cards in invalid_cases:
             with self.subTest(invalid=cards):
@@ -198,6 +200,63 @@ class TrackerTests(unittest.TestCase):
         for rank in ("J", "10", "9", "8", "7"):
             self.assertEqual(self.tracker.remain_cards[rank], before_complete[rank])
         self.assertEqual(self.tracker.show_cards["right"][-1], ["Q", "J", "10", "9", "8", "7"])
+
+    def test_single_empty_frame_breaks_subset_superset_but_keeps_same_play_gate(self) -> None:
+        """1 帧明确空即解除真子集/超集归并，同时保持同牌重出需满 FRAME_LENGTH 帧且未知帧不误解除。"""
+        settings.FRAME_LENGTH = 3
+        self.tracker = DoudizhuTracker()
+        self.feed(3)
+
+        # 1) 快过牌超集：['3'] × 3 → 1 帧空 [] → ['3', '3'] × 3，必须按新手牌扣足 3 张 3
+        before_three = self.tracker.remain_cards["3"]
+        self.frame["opponent_left"] = ["3"]
+        self.feed(3)
+        self.frame["opponent_left"] = []
+        self.feed(1)
+        self.assertFalse(self.tracker.has_found_empty["left"])
+        self.assertTrue(self.tracker.has_seen_empty_frame["left"])
+        self.frame["opponent_left"] = ["3", "3"]
+        self.feed(3)
+        self.assertEqual(self.tracker.show_cards["left"], [["3"], ["3", "3"]])
+        self.assertEqual(self.tracker.remain_cards["3"], before_three - 3)
+
+        # 2) 1 帧空后出现完全相同牌 ['3', '3']：未满 FRAME_LENGTH 帧空，不能重扣，且恢复保护
+        after_pair = self.tracker.remain_cards["3"]
+        self.frame["opponent_left"] = []
+        self.feed(1)
+        self.frame["opponent_left"] = ["3", "3"]
+        self.feed(3)
+        self.assertEqual(self.tracker.show_cards["left"], [["3"], ["3", "3"]])
+        self.assertEqual(self.tracker.remain_cards["3"], after_pair)
+        self.assertFalse(self.tracker.has_seen_empty_frame["left"])
+
+        # 3) 快过牌真子集：['K', 'K'] × 3 → 1 帧空 [] → ['K'] × 3，必须按新手牌再扣 1 张 K
+        before_k = self.tracker.remain_cards["K"]
+        self.frame["opponent_right"] = ["K", "K"]
+        self.feed(3)
+        self.frame["opponent_right"] = []
+        self.feed(1)
+        self.frame["opponent_right"] = ["K"]
+        self.feed(3)
+        self.assertEqual(self.tracker.show_cards["right"], [["K", "K"], ["K"]])
+        self.assertEqual(self.tracker.remain_cards["K"], before_k - 3)
+
+        # 4) 未知帧（键缺失）不能解除真子集保护：6 顺 → 未知帧 → 5 顺仍被当作子集跳过
+        self.frame["opponent_right"] = []
+        self.feed(3)
+        self.frame["opponent_right"] = ["10", "9", "8", "7", "6", "5"]
+        self.feed(3)
+        after_straight = dict(self.tracker.remain_cards)
+        unknown_frame = {k: list(v) for k, v in self.frame.items() if k != "opponent_right"}
+        self.tracker.get_cards_number(unknown_frame, 1.0, known_regions=set(unknown_frame))
+        self.assertFalse(self.tracker.has_seen_empty_frame["right"])
+        self.frame["opponent_right"] = ["9", "8", "7", "6", "5"]
+        self.feed(3)
+        self.assertEqual(self.tracker.remain_cards, after_straight)
+        self.assertEqual(
+            self.tracker.show_cards["right"][-1],
+            ["10", "9", "8", "7", "6", "5"],
+        )
 
 
 if __name__ == "__main__":

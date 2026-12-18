@@ -24,7 +24,7 @@ def is_valid_doudizhu_play(cards: Sequence[str]) -> bool:
     Args:
         cards: 待校验的业务牌点序列。
     Returns:
-        属于任意一种合法斗地主牌型且各牌点不超单副牌上限时为 True。
+        属于任意一种合法斗地主牌型、总张数不超过 20 且各牌点不超单副牌上限时为 True。
     Examples:
         >>> is_valid_doudizhu_play(['4', '4', '4', '4', '3', '5'])
         True
@@ -34,7 +34,7 @@ def is_valid_doudizhu_play(cards: Sequence[str]) -> bool:
         False
     """
     n = len(cards)
-    if n == 0:
+    if n == 0 or n > 20:
         return False
     counts = Counter(cards)
     if any(c <= 0 or c > settings.TOTAL_CARDS.get(rank, 0) for rank, c in counts.items()):
@@ -391,6 +391,7 @@ class DoudizhuTracker(BaseCardTracker):
         self.remain_cards = settings.TOTAL_CARDS.copy()
         self.show_cards = {z["key"]: [] for z in settings.PLAYED_ZONES}
         self.has_found_empty = {z["key"]: False for z in settings.PLAYED_ZONES}
+        self.has_seen_empty_frame = {z["key"]: False for z in settings.PLAYED_ZONES}
         self._initial_hand = []
         self.awaiting_next_round = False
         self.round_end_reason = ""
@@ -408,7 +409,9 @@ class DoudizhuTracker(BaseCardTracker):
             self._fallback_self_play = None
             self.show_cards["self"].append(first_play)
             current_self = self.frame_caches["player_played"][-1] if self.frame_caches["player_played"] else []
-            self.has_found_empty["self"] = Counter(current_self) != Counter(first_play)
+            empty_now = Counter(current_self) != Counter(first_play)
+            self.has_found_empty["self"] = empty_now
+            self.has_seen_empty_frame["self"] = empty_now
         self._seen_twenty_hand = None
         self._seen_self_plays.clear()
 

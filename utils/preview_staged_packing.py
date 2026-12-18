@@ -71,7 +71,7 @@ def main() -> None:
     reports: dict[str, dict[str, object]] = {}
     overview = Image.new("RGB", (1568, 670), "#18232d")
     draw = ImageDraw.Draw(overview)
-    draw.text((18, 18), "V4.3.1 · 严格选区与固定初值 · 两阶段 768 × 480", font=font(28), fill="white")
+    draw.text((18, 18), "严格选区与固定初值 · 两阶段 768 × 480", font=font(28), fill="white")
     for index, recording in enumerate((False, True)):
         names, regions, scales = stage_regions(layout, recording)
         stage = "recording" if recording else "opening"

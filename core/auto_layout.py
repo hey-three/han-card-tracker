@@ -345,7 +345,7 @@ class AutoLayoutAnalyzer:
         Args:
             cards: 已归一化的单张牌检测。
             size: 截图宽高；等比例缩放不触发重置。
-            confirm_frames: 几何和出牌锚点的连续帧阈值；开局不等待此阈值。
+            confirm_frames: 几何、底牌高度和出牌锚点的连续帧阈值，与设置 FRAME_LENGTH 一致。
 
         Returns:
             已知区域、状态提示及必要的初始化/重置通知。

@@ -17,6 +17,10 @@ import zipfile
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from config.version import APP_VERSION_TAG
 
 
 def digest(path: Path) -> str:
@@ -153,7 +157,7 @@ def main() -> None:
     """
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--flavor', choices=('cpu', 'cpu-gpu'), required=True)
-    parser.add_argument('--version', default='v4.3.3')
+    parser.add_argument('--version', default=APP_VERSION_TAG)
     parser.add_argument('--archive-only', action='store_true')
     parser.add_argument('--sevenzip', type=Path)
     args = parser.parse_args()
