@@ -101,7 +101,7 @@ def archive_bundle(bundle: Path, version: str, flavor: str, sevenzip: Path | Non
         'CPU版仅使用CPU；CPU-GPU版可在基本设置选择CPU或兼容CUDA的NVIDIA GPU。\n'
         '默认关闭完整诊断和预览，首次使用请在基本设置新建自己的游戏布局。\n'
         '当前模型优先使用原图；大小王区域必须包含完整J、O、K三个字母。\n'
-        '模型在_internal/yolo/weights/；使用说明见docs/使用指南.md或设置→关于。\n', encoding='utf-8-sig')
+        '模型在_internal/yolo/weights/；使用说明见docs/使用说明.md或设置→关于。\n', encoding='utf-8-sig')
     info_path = bundle/'build-info.json'
     info = json.loads(info_path.read_text(encoding='utf-8'))
     changed = subprocess.check_output(['git', 'diff', '--name-only', str(info['source_head']), 'HEAD',

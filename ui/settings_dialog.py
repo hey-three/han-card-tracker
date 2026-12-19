@@ -1218,7 +1218,7 @@ class SettingsDialog(QDialog):
         about_layout.addWidget(description_label)
 
         project_url = 'https://github.com/hey-three/han-card-tracker'
-        guide_url = project_url+'/blob/main/docs/%E4%BD%BF%E7%94%A8%E6%8C%87%E5%8D%97.md'
+        guide_url = project_url+'/blob/main/docs/%E4%BD%BF%E7%94%A8%E8%AF%B4%E6%98%8E.md'
         guide_label = QLabel(f'<a href="{guide_url}">使用说明（安装与操作指南）</a>')
         guide_label.setObjectName('AboutUsageGuideLink')
         guide_label.setToolTip(guide_url)

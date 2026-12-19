@@ -134,13 +134,11 @@ class CardUI(QMainWindow):
             on_pause_clicked=self.on_pause_clicked,
             on_reset_clicked=self.on_reset_clicked,
             on_restart_clicked=self.on_restart_clicked,
-            on_donation_clicked=self.on_donation_clicked,
         )
         self.title_bar.set_caption(self.windowTitle())
         self.btn_settings = self.title_bar.settings_button
         self.btn_pause = self.title_bar.pause_button
         self.btn_reset = self.title_bar.reset_button
-        self.btn_donation = self.title_bar.donation_button
         self.btn_retry = self.title_bar.retry_button
         self.root_layout.addWidget(self.title_bar)
         self._title_bar_update_timer = QTimer(self)
@@ -287,19 +285,9 @@ class CardUI(QMainWindow):
         """点击设置按钮时打开既有设置对话框。"""
         self._open_settings()
 
-    def on_donation_clicked(self) -> None:
-        """打开同一个设置对话框并直接选中赞赏页，不建立额外页面。"""
-        self._open_settings(donation=True)
-
-    def _open_settings(self, *, donation: bool = False) -> None:
-        """打开设置时后台检测继续，赞赏入口复用同一窗口与暂停偏好。
-
-        Args:
-            donation: True直接显示既有赞赏页，False保持默认基本页。
-        """
+    def _open_settings(self) -> None:
+        """打开设置时后台检测继续，已打开时直接激活同一窗口并保留暂停偏好。"""
         if self._settings_dialog is not None:
-            if donation:
-                self._settings_dialog.tab_widget.setCurrentWidget(self._settings_dialog.tab4)
             self._settings_dialog.raise_()
             self._settings_dialog.activateWindow()
             return
@@ -338,8 +326,6 @@ class CardUI(QMainWindow):
         if settings.ALWAYS_ON_TOP:
             dialog.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
         self._refresh_open_settings()
-        if donation:
-            dialog.tab_widget.setCurrentWidget(dialog.tab4)
 
         try:
             dialog.exec()

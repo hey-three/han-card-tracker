@@ -1,6 +1,6 @@
 # Han 记牌器 · 斗地主记牌器 / Dou Dizhu Card Tracker
 
-[使用指南](docs/使用指南.md) · [文档目录](docs/README.md) · [问题反馈](https://github.com/hey-three/han-card-tracker/issues) · [模型训练仓库](https://github.com/hey-three/yolo-for-han-card-tracker) · [❤ 赞赏支持](SUPPORT.md)
+[使用说明](docs/使用说明.md) · [文档目录](docs/README.md) · [问题反馈](https://github.com/hey-three/han-card-tracker/issues) · [模型训练仓库](https://github.com/hey-three/yolo-for-han-card-tracker) · [❤ 赞赏支持](SUPPORT.md)
 
 **Han Card Tracker 是 Windows 桌面的开源斗地主记牌器。** 使用 YOLO 扑克牌目标检测识别游戏窗口，统计本家初始手牌以外尚未打出的牌，并显示上家、本家、下家的出牌历史。项目使用 Python、PySide6 和 PyTorch，支持 CPU/CUDA 推理及自动布局、手动布局。
 
@@ -34,12 +34,12 @@
 ## 下载与版本
 
 - 当前功能以 `main` 源码与 [更新记录](CHANGELOG.md) 为准。
-- Windows发布包分为 **CPU版** 和 **CPU/GPU版**，下载入口与使用方法见[使用指南](docs/使用指南.md)。CPU版不包含CUDA运行库，体积较小；CPU/GPU版支持CPU以及兼容CUDA的NVIDIA显卡。请完整解压后运行包内EXE。
+- Windows发布包分为 **CPU版** 和 **CPU/GPU版**，下载入口与使用方法见[使用说明](docs/使用说明.md)。CPU版不包含CUDA运行库，体积较小；CPU/GPU版支持CPU以及兼容CUDA的NVIDIA显卡。请完整解压后运行包内EXE。
 - YOLO 权重位于仓库 `yolo/weights/<模型目录>/best.pt`。训练代码在独立的 [yolo-for-han-card-tracker](https://github.com/hey-three/yolo-for-han-card-tracker) 仓库；不把旧版发布包描述成已提供训练数据集。
 
 ## 从源码启动
 
-需要 Windows 和 Python 3.11（64位）。[使用指南](docs/使用指南.md)先介绍 EXE 使用与常用设置，再给出[源码安装步骤](docs/使用指南.md#安装依赖)。新增模型须在best.pt旁放置model_config.yaml，填写实际训练输入宽高，参考[模型放置与尺寸规范](docs/模型训练与拼图约定.md)。
+需要 Windows 和 Python 3.11（64位）。[使用说明](docs/使用说明.md)先介绍 EXE 使用与常用设置，再给出[源码安装步骤](docs/使用说明.md#安装依赖)。新增模型须在best.pt旁放置model_config.yaml，填写实际训练输入宽高，参考[模型放置与尺寸规范](docs/模型训练与拼图约定.md)。
 
 ```powershell
 git clone https://github.com/hey-three/han-card-tracker.git
@@ -82,13 +82,13 @@ py -3.11 -m venv .venv
 
 ## 赞赏支持
 
-如果这个项目对你有帮助，欢迎通过[微信或支付宝二维码](SUPPORT.md)自愿赞赏，支持项目维护；也可以点击程序标题栏的爱心，或在“设置”→“赞赏”中查看本地二维码。感谢每一份 Star、问题反馈和代码贡献。
+如果这个项目对你有帮助，欢迎通过[微信或支付宝二维码](SUPPORT.md)自愿赞赏，支持项目维护；也可以在“设置”→“赞赏”中查看本地二维码。感谢每一份 Star、问题反馈和代码贡献。
 
 ![微信与支付宝赞赏二维码](images/QR.png)
 
 ## 文档与贡献
 
-- 用户：[使用指南](docs/使用指南.md) · [配置参考](docs/配置参考.md) · [排查与验证](docs/排查与验证.md)
+- 用户：[使用说明](docs/使用说明.md) · [配置参考](docs/配置参考.md) · [排查与验证](docs/排查与验证.md)
 - 开发者：[架构与数据流](docs/架构与数据流.md) · [自动布局](docs/自动布局设计说明.md) · [设计决策](docs/设计决策.md)
 - 模型：[训练与拼图约定](docs/模型训练与拼图约定.md)
 - 贡献：[CONTRIBUTING.md](CONTRIBUTING.md) · [AGENTS.md](AGENTS.md) · [维护与发布](docs/维护与发布.md)

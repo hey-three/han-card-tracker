@@ -491,32 +491,16 @@ class UITests(unittest.TestCase):
             dialog.btn_layout_auto.click()
             self.assertEqual(calls, ['手动一', '自动一'])
 
-    def test_donation_button_opens_existing_settings_donation_tab(self) -> None:
-        """标题栏入口复用正常设置页，不新建二维码页面。"""
-        from PySide6.QtWidgets import QDialog
-        opened: list[SettingsDialog] = []
-
-        def fake_exec(dialog: SettingsDialog) -> int:
-            """检查模态设置当前页并模拟关闭。
-
-            Args:
-                dialog: 正常设置对话框实例。
-            Returns:
-                模拟用户关闭的返回码。
-            """
-            opened.append(dialog)
-            self.assertIs(dialog.tab_widget.currentWidget(), dialog.tab4)
-            self.assertTrue(self.window._is_settings_open)
-            return QDialog.DialogCode.Rejected
-
-        self.assertFalse(self.window.btn_donation.icon().isNull())
-        self.assertEqual(self.window.btn_donation.toolTip(), '赞赏')
-        with patch.object(SettingsDialog, 'exec', new=fake_exec):
-            self.window.btn_donation.click()
-        self.assertEqual(len(opened), 1)
-        self.assertFalse(self.window._is_settings_open)
-        self.assertIsNone(self.window._settings_dialog)
-        opened[0].close()
+    def test_title_bar_omits_donation_button(self) -> None:
+        """标题栏仅保留设置、暂停/继续、重置三个操作按钮，不含赞赏爱心入口。"""
+        from PySide6.QtWidgets import QToolButton
+        self.assertFalse(hasattr(self.window, 'btn_donation'))
+        self.assertFalse(hasattr(self.window.title_bar, 'donation_button'))
+        action_buttons = self.window.title_bar.findChildren(QToolButton, 'MainTitleBarAction')
+        self.assertEqual(
+            action_buttons,
+            [self.window.btn_settings, self.window.btn_pause, self.window.btn_reset],
+        )
 
     def test_settings_keeps_detection_running_and_preserves_manual_pause(self) -> None:
         """设置嵌套事件循环继续检测，关闭不打断连续帧，手动暂停仍有效。"""
@@ -550,15 +534,14 @@ class UITests(unittest.TestCase):
                 self.assertEqual(self.window.is_paused, paused)
                 self.assertEqual(self.window.timer.isActive(), not paused)
 
-    def test_donation_entry_reuses_already_open_settings(self) -> None:
-        """设置已经打开时只跳页，不再建立第二个设置窗口。"""
+    def test_settings_entry_reuses_already_open_settings(self) -> None:
+        """设置已经打开时直接激活原窗口，不再建立第二个设置窗口。"""
         dialog = SettingsDialog(self.window)
         self.addCleanup(dialog.close)
         self.window._settings_dialog = dialog
         with patch('ui.main_window.SettingsDialog') as factory:
-            self.window.on_donation_clicked()
+            self.window.on_settings_clicked()
             factory.assert_not_called()
-        self.assertIs(dialog.tab_widget.currentWidget(), dialog.tab4)
 
     def test_layout_status_does_not_overwrite_worker_failure(self) -> None:
         """自动定位提示不能覆盖进程异常原因。"""

@@ -121,13 +121,12 @@ class ElidingCaption(QLabel):
 
 
 class MainTitleBar(QWidget):
-    """显示设置、暂停/继续、重置、赞赏图标和窗口标题。
+    """显示设置、暂停/继续、重置图标和窗口标题。
 
     Attributes:
         settings_button: 打开设置对话框的无文字图标按钮。
         pause_button: 切换暂停和继续的图标按钮。
         reset_button: 重置记牌器的无文字图标按钮。
-        donation_button: 直达既有赞赏页的无文字图标按钮。
         caption_label: 显示程序状态与检测耗时的标题。
         status_label: 耗时后的布局、故障或诊断短状态，悬停显示详情。
         retry_button: 识别故障时显示的顶部重启入口。
@@ -140,7 +139,6 @@ class MainTitleBar(QWidget):
         on_pause_clicked: Callable[[], None],
         on_reset_clicked: Callable[[], None],
         on_restart_clicked: Callable[[], None] | None = None,
-        on_donation_clicked: Callable[[], None] | None = None,
     ) -> None:
         """创建标题栏控件并连接应用操作。
 
@@ -150,7 +148,6 @@ class MainTitleBar(QWidget):
             on_pause_clicked: 暂停或恢复检测的回调。
             on_reset_clicked: 重置记牌器的回调。
             on_restart_clicked: 可选的识别服务重启回调，省略时不启用入口。
-            on_donation_clicked: 可选的赞赏页回调，省略时禁用按钮。
         """
         super().__init__(parent)
         self.setObjectName("MainTitleBar")
@@ -174,9 +171,6 @@ class MainTitleBar(QWidget):
         self.reset_button = self._create_button("重置记牌器", on_reset_clicked)
         self.reset_button.setAccessibleName("重置记牌器")
         self._layout.addWidget(self.reset_button)
-
-        self.donation_button = self._create_button('赞赏', on_donation_clicked)
-        self._layout.addWidget(self.donation_button)
 
         self.caption_label = ElidingCaption(self)
         self.caption_label.setObjectName("MainTitleBarCaption")
@@ -254,7 +248,6 @@ class MainTitleBar(QWidget):
         self.settings_button.setIcon(line_icon('settings', color))
         self.pause_button.setIcon(line_icon('play' if self._paused else 'pause', color))
         self.reset_button.setIcon(line_icon('reset', color))
-        self.donation_button.setIcon(line_icon('donate', color))
 
     def changeEvent(self, event: QEvent) -> None:
         """明暗主题或样式变化后同步图标颜色。
@@ -264,7 +257,7 @@ class MainTitleBar(QWidget):
         """
         super().changeEvent(event)
         if event.type() in (QEvent.Type.PaletteChange, QEvent.Type.ApplicationPaletteChange, QEvent.Type.StyleChange):
-            if hasattr(self, 'donation_button'):
+            if hasattr(self, 'reset_button'):
                 self._refresh_icons()
 
     def set_layout_status(self, text: str, detail: str = '') -> None:
