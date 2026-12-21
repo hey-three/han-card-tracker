@@ -1,6 +1,6 @@
 # Han 记牌器 · 斗地主记牌器 / Dou Dizhu Card Tracker
 
-[使用说明](docs/使用说明.md) · [文档目录](docs/README.md) · [问题反馈](https://github.com/hey-three/han-card-tracker/issues) · [模型训练仓库](https://github.com/hey-three/yolo-for-han-card-tracker) · [❤ 赞赏支持](SUPPORT.md)
+[使用说明](docs/使用说明.md) · [文档目录](docs/README.md) · [问题反馈](https://github.com/hey-three/han-card-tracker/issues) · [模型训练仓库](https://github.com/hey-three/yolo-for-han-card-tracker) · [❤ 赞赏支持](SUPPORT.md) · QQ 交流群：`1140626900`
 
 **Han Card Tracker 是 Windows 桌面的开源斗地主记牌器。** 使用 YOLO 扑克牌目标检测识别游戏窗口，统计本家初始手牌以外尚未打出的牌，并显示上家、本家、下家的出牌历史。项目使用 Python、PySide6 和 PyTorch，支持 CPU/CUDA 推理及自动布局、手动布局。
 
@@ -92,6 +92,7 @@ py -3.11 -m venv .venv
 - 开发者：[架构与数据流](docs/架构与数据流.md) · [自动布局](docs/自动布局设计说明.md) · [设计决策](docs/设计决策.md)
 - 模型：[训练与拼图约定](docs/模型训练与拼图约定.md)
 - 贡献：[CONTRIBUTING.md](CONTRIBUTING.md) · [AGENTS.md](AGENTS.md) · [维护与发布](docs/维护与发布.md)
+- 交流：QQ 交流群 `1140626900` · 联系邮箱 `3556988585@qq.com` · [问题反馈](https://github.com/hey-three/han-card-tracker/issues)
 
 仓库许可证为 [MIT](LICENSE)；第三方组件、模型及数据使用各自许可证。使用时遵守目标软件的适用规则。
 
