@@ -338,13 +338,13 @@ class RoundLifecycleTests(unittest.TestCase):
         self.feed([], 3, bottom=[])
         self.assertTrue(self.tracker.awaiting_next_round)
 
-    def test_manual_missing_packed_bottom_rechecks_original_once_per_frame(self) -> None:
-        """拼图漏底牌但原图有牌时不能误结束，补查不算第二帧。"""
+    def test_manual_missing_packed_bottom_stays_packed_without_recheck(self) -> None:
+        """拼图底牌区无牌但手牌仍有牌时保持纯拼图不复查原图，且不会误结束。"""
         self.use_manual_layout()
         self.feed(self.hand + row(["K"], .22, .37), 4, packed_bottom=False)
         self.assertFalse(self.tracker.awaiting_next_round)
-        self.assertEqual(self.controller.packed_pipeline.timings["model_calls"], 2.)
-        self.assertIn("底牌区", self.controller.packed_pipeline.route)
+        self.assertEqual(self.controller.packed_pipeline.timings["model_calls"], 1.)
+        self.assertIn("拼图", self.controller.packed_pipeline.route)
         self.feed(self.hand, 2, bottom=[])
         self.assertEqual(self.tracker._empty_frames, 0)
         self.assertFalse(self.tracker.awaiting_next_round)
@@ -356,8 +356,8 @@ class RoundLifecycleTests(unittest.TestCase):
         self.assertEqual(sum(self.tracker.remain_cards.values()), 54)
         self.assertTrue(all(not cards for cards in self.tracker.show_cards.values()))
 
-    def test_preview_shows_last_actual_input_for_full_packed_and_fallback(self) -> None:
-        """JPEG保持原始输入，标注元数据随原图/拼图/同帧回退切换。"""
+    def test_preview_shows_last_actual_input_for_full_and_packed(self) -> None:
+        """JPEG保持原始输入，标注元数据随原图/拼图切换，拼图漏底牌也不回退原图。"""
         settings.SHOW_CURRENT_SCREENSHOT = True
         self.feed(self.hand, 1)
         self.assertEqual(Image.open(BytesIO(self.controller.last_screenshot_jpeg)).size, self.image.size)
@@ -369,10 +369,9 @@ class RoundLifecycleTests(unittest.TestCase):
         self.assertTrue(all(key.startswith('packed:') for key in self.controller.last_screenshot_regions))
         self.assertTrue(any('landlord_cards' in key for key in self.controller.last_screenshot_regions))
         self.feed(self.hand, 1, packed_bottom=False)
-        self.assertEqual(Image.open(BytesIO(self.controller.last_screenshot_jpeg)).size, self.image.size)
-        self.assertEqual(self.controller.packed_pipeline.timings["model_calls"], 2.)
-        self.assertEqual(self.controller.last_screenshot_regions,
-                         {key: tuple(bounds) for key, bounds in self.controller.layout_config['layout'].items()})
+        self.assertEqual(Image.open(BytesIO(self.controller.last_screenshot_jpeg)).size, PACKED_INPUT_SIZE)
+        self.assertEqual(self.controller.packed_pipeline.timings["model_calls"], 1.)
+        self.assertTrue(all(key.startswith('packed:') for key in self.controller.last_screenshot_regions))
         settings.SHOW_CURRENT_SCREENSHOT = False
         self.feed(self.hand, 1)
         self.assertIsNone(self.controller.last_screenshot_jpeg)

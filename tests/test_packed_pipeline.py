@@ -1,4 +1,4 @@
-"""手动五区拼图、规划缓存、同帧回退和缓冲复用测试。"""
+"""手动五区拼图、规划缓存、纯拼图无回退和缓冲复用测试。"""
 
 import unittest
 from unittest.mock import Mock, patch
@@ -110,26 +110,31 @@ class PipelineTests(unittest.TestCase):
             self.pipeline.detect(self.image, self.detector, self.regions[:-1])
         self.assertEqual(build.call_count, 3)
 
-    def test_empty_checks_same_whole_image_and_accumulates_both_calls(self) -> None:
-        """空拼图复查当前整图；不能将五区之外仍有牌误判为全图无牌。"""
+    def test_empty_packed_result_stays_packed_without_full_fallback(self) -> None:
+        """空拼图直接返回空结果，不再同帧复查整图。"""
         self.detector.detect_packed.return_value = (raw_result([]), 5.)
         result, elapsed = self.pipeline.detect(self.image, self.detector, self.regions)
-        self.assertEqual((result, elapsed), ("full", 15.))
-        self.detector.detect.assert_called_once_with(self.image)
-        self.assertEqual(self.pipeline.timings["model_calls"], 2.)
-        self.detector.restore_result.assert_not_called()
+        self.assertEqual((result, elapsed), ("restored", 5.))
+        self.detector.detect.assert_not_called()
+        self.assertEqual(self.pipeline.timings["model_calls"], 1.)
+        self.detector.restore_result.assert_called_once()
+        self.assertEqual(self.detector.restore_result.call_args.args[2], [])
 
-    def test_cross_tile_or_padding_result_falls_back(self) -> None:
-        """灰边内的伪目标不作为可靠牌面发布。"""
+    def test_cross_tile_or_padding_result_waits_without_full_fallback(self) -> None:
+        """灰边内的伪目标返回None等待下一帧，不回退整图。"""
         self.detector.detect_packed.return_value = (raw_result([Detection("A", (0., 0., 2., 2.))]), 5.)
-        self.assertEqual(self.pipeline.detect(self.image, self.detector, self.regions), ("full", 15.))
+        self.assertEqual(self.pipeline.detect(self.image, self.detector, self.regions), (None, 5.))
+        self.detector.detect.assert_not_called()
         self.detector.restore_result.assert_not_called()
+        self.assertEqual(self.pipeline.timings["model_calls"], 1.)
 
-    def test_runtime_failure_falls_back_and_full_failure_propagates(self) -> None:
-        """拼图后端失败可补查，整图失败向上传播真实故障。"""
+    def test_runtime_failure_waits_without_fallback_and_full_failure_propagates(self) -> None:
+        """拼图后端失败返回None不回退原图，整图模式失败仍向上传播真实故障。"""
         self.detector.detect_packed.side_effect = RuntimeError("bad shape")
-        self.assertEqual(self.pipeline.detect(self.image, self.detector, self.regions)[0], "full")
-        self.assertEqual(self.pipeline.timings["model_calls"], 2.)
+        result, _ = self.pipeline.detect(self.image, self.detector, self.regions)
+        self.assertIsNone(result)
+        self.detector.detect.assert_not_called()
+        self.assertEqual(self.pipeline.timings["model_calls"], 1.)
         self.detector.detect.side_effect = RuntimeError("device failed")
         with self.assertRaisesRegex(RuntimeError, "device failed"):
             self.pipeline.detect(None, self.detector, self.regions)

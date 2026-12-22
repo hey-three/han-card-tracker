@@ -58,13 +58,13 @@ class Detector(Protocol):
 
 
 class PackedPipeline:
-    """管理固定手动区域的规划缓存、画布复用和同帧整图回退。
+    """管理固定手动区域的规划缓存与画布复用，拼图模式不回退原图。
 
     Attributes:
-        route: str，当前路线及回退原因。
+        route: str，当前路线及状态说明。
         timings: dict[str, float]，当前分阶段毫秒、画布尺寸和模型调用次数。
-        last_input: 当前帧最后一次模型调用的原图或拼图，供同步预览编码。
-        last_input_plan: 对应last_input的实际拼图规划；整图、回退或无图时为空。
+        last_input: 当前帧模型调用的原图或拼图，供同步预览编码。
+        last_input_plan: 对应last_input的实际拼图规划；整图或无图时为空。
         scale_profile: 当前布局的单牌尺度学习器。
         _scale_context: 当前完整布局和截图尺寸，用于隔离不同用户选区。
     """
@@ -177,30 +177,28 @@ class PackedPipeline:
         return raw, elapsed
 
     def detect(self, image: Image.Image | None, detector: Detector, regions: Sequence[Box] | None,
-               guard: float = .04, presence_region: Box | None = None,
-               scales: Sequence[float] | None = None, canvas_size: tuple[int, int] = (768, 480),
-               region_names: Sequence[str] | None = None, allow_full_fallback: bool = True,
+               guard: float = .04, scales: Sequence[float] | None = None,
+               canvas_size: tuple[int, int] = (768, 480),
+               region_names: Sequence[str] | None = None,
                full_label: str = '自动布局整图', trace: DiagnosticFrame | None = None,
                *, joker_labels: Collection[str] = ('JOKER', 'joker'),
                jack_labels: Collection[str] = ('J',)) -> tuple[object | None, float]:
-        """开局只推理选区、不可靠时等待；记牌阶段允许同帧整图复查。
+        """按模式执行纯拼图推理或整图推理；拼图模式不回退原图。
 
         Args:
             image: 当前原图；None 沿用截图失败语义。
             detector: 当前单模型实例。
             regions: 当前阶段手动区域；None表示直接推理整图。
             guard: 切口单侧保护宽度比例。
-            presence_region: 手动底牌区域；记牌中该区无牌时可复查同一原图。
             scales: 初值或当前单牌测量权重；None保留旧统一缩放方图接口。
             canvas_size: 加权阶段拼图的目标宽高。
             region_names: 启用真实单牌自适应测量的当前区域名。
-            allow_full_fallback: 开局二区为False，禁止因无底牌而推理整张原图。
             full_label: 主动选择整图时显示的路线名称。
             trace: 可选的单帧证据接收器；关闭时没有图像复制。
             joker_labels: 当前映射为大小王的类别名，供尺度学习前去重。
             jack_labels: 当前映射为普通J的类别名，供过滤大小王内嵌字母误检。
         Returns:
-            原图坐标的模型结果、包含可能补查的模型调用总毫秒。
+            原图坐标的模型结果（拼图不可靠或异常时为None）及模型调用耗时毫秒。
         Raises:
             Exception: 整图推理失败时传播真实故障，不能伪装为成功。
         """
@@ -208,11 +206,11 @@ class PackedPipeline:
         self.timings = {"prepare_ms": 0., "restore_ms": 0., "model_calls": 0.}
         self.last_input = None
         self.last_input_plan = None
-        reason = ""
         inference_ms = 0.
         if regions is not None and image is not None:
             call_pending = False
             call_started = 0.
+            reason = ""
             try:
                 key = (image.size, tuple(cast(Box, tuple(r)) for r in regions), guard,
                        tuple(scales) if scales is not None else None, canvas_size)
@@ -239,14 +237,7 @@ class PackedPipeline:
                 inference_ms += elapsed
                 restore_start = perf_counter()
                 cards, reason = plan.restore(read_detections(raw))
-                if not reason and cards and presence_region is not None and allow_full_fallback:
-                    a, b, c, d = presence_region
-                    width, height = image.size
-                    if not any(a <= (card.bbox[0]+card.bbox[2])/(2*width) <= c
-                               and b <= (card.bbox[1]+card.bbox[3])/(2*height) <= d for card in cards):
-                        reason = "拼图底牌区无牌，复查原图"
-                if (not reason and raw is not None and getattr(raw, 'boxes', None) is not None
-                        and (cards or not allow_full_fallback)):
+                if not reason and raw is not None and getattr(raw, 'boxes', None) is not None:
                     result = detector.restore_result(raw, image, cards)
                     if region_names is not None:
                         clean_cards, _ = resolve_duplicate_detections(
@@ -258,33 +249,20 @@ class PackedPipeline:
                     self.timings["restore_ms"] = (perf_counter()-restore_start)*1000
                     self.route = f"手动 {len(regions)} 区拼图 {plan.canvas_size[0]}×{plan.canvas_size[1]}"
                     return result, inference_ms
-                # 裁片为空不能证明全图无牌，必须用同一原图复查后才能判断结束。
-                reason = reason or "拼图无可靠牌面，复查全图"
+                reason = reason or "拼图输出无效"
                 self.timings["restore_ms"] = (perf_counter()-restore_start)*1000
             except (ValueError, RuntimeError) as exc:
                 if call_pending:
                     inference_ms += (perf_counter()-call_started)*1000
-                reason = f"拼图回退：{exc}"
-            if not allow_full_fallback:
-                self.scale_profile.interrupt()
-                self.route = f"开局两区拼图：{reason}，等待下一帧"
-                return None, inference_ms
-        if self.timings["prepare_ms"] == 0.:
-            self.timings["prepare_ms"] = (perf_counter()-start)*1000
+                reason = f"拼图异常：{exc}"
+            self.scale_profile.interrupt()
+            self.route = f"手动 {len(regions)} 区拼图：{reason}，等待下一帧"
+            return None, inference_ms
+        self.timings["prepare_ms"] = (perf_counter()-start)*1000
         self.last_input = image
         self.last_input_plan = None
         result, elapsed = self._model_call(detector, image, False, trace)
         inference_ms += elapsed
         self.timings["model_calls"] += 1
-        if (result is not None and getattr(result, 'boxes', None) is not None
-                and image is not None and regions is not None and region_names is not None):
-            clean_cards, _ = resolve_duplicate_detections(
-                read_detections(result), joker_labels=joker_labels, jack_labels=jack_labels,
-            )
-            self.scale_profile.observe(
-                clean_cards, image.size, region_names, regions, joker_labels=joker_labels,
-            )
-        elif region_names is not None:
-            self.scale_profile.interrupt()
-        self.route = f"整图：{reason}" if reason else (full_label if regions is None else "截图不可用")
+        self.route = full_label if regions is None else "截图不可用"
         return result, inference_ms

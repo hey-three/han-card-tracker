@@ -48,7 +48,7 @@ class GameController:
         tracker: 当前 Tracker 子类实例。
         last_screenshot_jpeg: 预览启用时最近一帧的 JPEG 截图。
         last_screenshot_regions: 本次实际输入的原图牌区边界或带packed前缀的拼图标签位置。
-        packed_pipeline: 同步单帧拼图执行器，处理切口保护和整图回退。
+        packed_pipeline: 同步单帧拼图执行器，处理切口保护和规划缓存。
         last_performance: 当前子进程阶段耗时快照，经过回执传回 UI。
     """
 
@@ -246,12 +246,9 @@ class GameController:
                     scales = self.packed_pipeline.scale_weights(img.size, self.layout_config['layout'], names)
         joker_labels = {label for label, card in settings.YOLO_TO_CARD_MAPPING.items() if card in ('大', '小')}
         jack_labels = {label for label, card in settings.YOLO_TO_CARD_MAPPING.items() if card == 'J'}
-        bottom_region = (None if regions is None else
-                         cast(tuple[float, float, float, float], tuple(self.layout_config["layout"]["landlord_cards"])))
         raw_result, yolo_ms = self.packed_pipeline.detect(img, self.yolo_inferencer, regions,
-                                                       presence_region=bottom_region, scales=scales,
-                                                       canvas_size=self._model_canvas_size(), region_names=names or None,
-                                                       allow_full_fallback=self.tracker.state == settings.STARTED_RECORD_CARD,
+                                                       scales=scales, canvas_size=self._model_canvas_size(),
+                                                       region_names=names or None,
                                                        full_label='自动布局整图' if isinstance(self.layout_analyzer, AutoLayoutAnalyzer) else '手动布局原图',
                                                        trace=trace, joker_labels=joker_labels, jack_labels=jack_labels)
         detected = time.perf_counter()

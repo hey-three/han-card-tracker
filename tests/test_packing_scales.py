@@ -106,23 +106,32 @@ class PackingScaleTests(unittest.TestCase):
         self.assertEqual(pipeline.scale_profile.heights, {})
 
     def test_pipeline_filters_embedded_joker_letter_before_scale_learning(self) -> None:
-        """拼图与整图尺度学习前先过滤大小王内嵌误检J，不把小字母框当普通牌高度。"""
+        """拼图尺度学习前先过滤大小王内嵌误检J，不把小字母框当普通牌高度。"""
         from unittest.mock import Mock
         from PIL import Image
+        from core.square_packing import make_square_plan
         from test_packed_pipeline import raw_result
         pipeline = PackedPipeline()
         detector = Mock()
-        detector.detect_packed.return_value = (raw_result([]), 1.)
-        detector.detect.side_effect = lambda img: (raw_result([
+        detector.restore_result.return_value = 'restored'
+        image = Image.new('RGB', (1000, 1000))
+        plan = make_square_plan(image.size, self.regions)
+        originals = [
             Detection('A', (480., 70., 500., 90.), .95),
             Detection('A', (400., 730., 420., 790.), .95),
             Detection('JOKER', (100., 280., 130., 360.), .88),
             Detection('J', (104., 284., 126., 302.), .92),
-        ]), 1.)
-        image = Image.new('RGB', (1000, 1000))
+        ]
+        projected = []
+        for det in originals:
+            x1, y1, x2, y2 = det.bbox
+            tile = next(t for t in plan.tiles if t.source[0] <= x1 and t.source[1] <= y1
+                        and x2 <= t.source[2] and y2 <= t.source[3])
+            projected.append(Detection(det.name, tile.project(det.bbox), det.confidence))
+        detector.detect_packed.return_value = (raw_result(projected), 1.)
         for _ in range(3):
-            pipeline.detect(image, detector, self.regions, region_names=self.names,
-                            allow_full_fallback=True, presence_region=(0., .95, .02, .99))
+            pipeline.detect(image, detector, self.regions, region_names=self.names)
+        detector.detect.assert_not_called()
         self.assertNotIn('opponent_left', pipeline.scale_profile.heights)
         self.assertAlmostEqual(pipeline.scale_profile.heights['player_hand'], .06)
 

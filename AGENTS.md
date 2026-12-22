@@ -46,7 +46,7 @@
 - 自动几何initial是定位通知，Controller不得直接初始化扣牌。底牌不要求三张，也不作必需几何锚点；底牌漏检时允许凭至少2张稳定下部手牌先完成几何定位以支持无底牌兜底开局。中央翻牌不等于上方底牌到位。
 - 自动长宽比变化超过5%只重学几何，保留本局历史；未知/歧义暂停，不保证中途恢复或所有皮肤兼容。
 - 旧布局缺mode视manual。PACKED_INFERENCE/packed_inference是所有手动布局共用的布尔偏好，缺省true；自动不受影响，切手动原图/拼图不重扣牌。
-- 手动拼图WAIT_BEGIN/HAS_STARTED在空桌面或已有底牌时只拼底牌+手牌二区；无底牌但已检出至少2张本家手牌时扩为五区拼图以探测出牌支持兜底开局；首扣进入STARTED_RECORD_CARD后持续拼五区，以支持双区域结束判断。开局无底牌、全空或未知均不跑整图校准；记牌中可同帧复查原图。
+- 手动拼图WAIT_BEGIN/HAS_STARTED在空桌面或已有底牌时只拼底牌+手牌二区；无底牌但已检出至少2张本家手牌时扩为五区拼图以探测出牌支持兜底开局；首扣进入STARTED_RECORD_CARD后持续拼五区，以支持双区域结束判断。手动拼图全程仅执行拼图推理，不做同帧整图回退或原图复查；切口还原不可靠或拼图异常时返回未知等待下一帧。
 - 用户框就是源边界，向内取整，只用1e-7像素误差容差；不向四周或下沿扩框，不为框外牌补救。内部保护重叠也只在原框内。
 - Tile.source_region区分人工边界与内部切口。内部残片须完整副本覆盖85%自身面积；人工边缘可接受但有完整副本时仍优先去重。按原位置/类别去重，不能按牌点去重。
 - core/model_input.py在加载所选best.pt时读取同目录model_config.yaml，width/height为正的32倍数、resize:letterbox、rect:false；新增模型必须附带该文件，已有非法文件报错，仅缺文件旧模型兼容768×480画布。正式拼图使用所选模型的实际像素(W,H)，不是仅比例固定；config/packing_profile.py保留后备尺寸、阶段区域及INITIAL_REGION_SCALES。初值底牌1.652110、手牌0.703958、上下家约1、本家出牌0.836045；不在无底牌时试探放大。
@@ -77,14 +77,14 @@
 - 原图完整性：regions=None时必须把完整截图交给模型，仅letterbox等比补边，不按模型比例裁切。ScreenCapture在per-monitor线程DPI上下文内优先PrintWindow完整渲染；失败/黑输出才桌面GetDC(0)+BitBlt回退（需完整可见无遮挡），最小化返回未知而非小位图，结束恢复原DPI。预览按contentsRect完整等比显示，标题标实际原图/拼图、像素及桌面回退；切换确认或当前无帧清除旧图，旧代次不得清新图。截图与预览应以受控遮挡/四角测试和用户实际窗口验证，不冒充所有游戏渲染或完整实战验收。
 
 - full_diagnostics/FULL_DIAGNOSTICS缺省false，经设置回执/原子保存启用。run_controller_loop注入DiagnosticRecorder，GameController单独使用默认不落诊断文件；进程退出finally有界收尾。
-- core/diagnostics.py只在完整诊断开启时建立一个后台线程；主识别线程先预留预算、复制RGB图和CPU结果/状态再提交。每次模型调用输入必须在调用前冻结，不能把复用画布、GPU张量或Qt对象入队；异常及同帧整图回退分别留证。
+- core/diagnostics.py只在完整诊断开启时建立一个后台线程；主识别线程先预留预算、复制RGB图和CPU结果/状态再提交。每次模型调用输入必须在调用前冻结，不能把复用画布、GPU张量或Qt对象入队；异常模型调用同样留证。
 - 帧数上限8（含正在写的一帧），待保存RGB+JSON预算64MiB，单帧JSON256KiB；后台编码、绘制标注、SHA、配额清理。队列/总内存压力进入backpressure跳过采样，降到最多4帧且有足够字节后自动恢复；区间由后台写入events.jsonl，缺帧使complete为false。单帧过大/容量/写入错误仍暂停并报告，不能阻塞或改变识别业务，也不能隐性丢帧称完整。
 - core/diagnostic_storage.py负责diagnostics/session_*/的manifest/逐帧证据/索引，按waiting/game_XXXX分局；diagnostic_disk_gib/DIAGNOSTIC_DISK_GIB为持久化GiB总额度，缺省1.0、0.1–1024且最多两位小数。只清已封口旧会话及当前会话已封口旧局，保护当前局/未封口/未知目录；日常logs/runtime.jsonl只记关键状态/错误，10MiB×5轮转。两目录均gitignore。
 - 诊断局/会话标记及帧目录原子替换遇Windows错误5/32/33时，只在保存线程最多6次、累计770ms有界重试；不重复写帧或索引、不延长主线程关闭等待。持续失败仍暂停并保留原因，其他错误立即报告。真实Windows读锁及暂态/持续故障分别回归；不能从WinError5推定具体占用进程。
 - diagnostic_status含当前预算、待写字节与跳过数；独立Response状态diagnostic携带diagnostic_status，不回执或解锁检测；异步状态含单调时间戳，UI拒绝旧通知。暂停警告不随show_layout_status隐藏，后台实际状态不能与保存的开关混淆。
 - 详见[诊断记录](docs/诊断记录.md)。关闭最多等待250ms，退出最多1秒；超时不宣称完整；暂未实现一键导出/自动回放；会话跨多局但每局独立子目录，冻结round_id随帧保存；开局边界最多128条元数据按帧序由写线程处理，即使跳过全部图帧也建局标记。GameController._sync_diagnostic_round只观察业务状态转换，不改Tracker规则。清理按所设总额度触发，记录retention_cleanup和pruned_rounds，清理后complete为false。额度改变只在后台下次检查执行；已暂停需关闭重开。
 - 已移除同步图片保存模块及其构造参数、开关、白名单与旧YAML键；YoloInferencer只推理，Tracker只记牌。已有本地历史图片不自动删除。
-- 有模型旁置配置时，原图/拼图/同帧复查与静态导出统一使用配置(H,W)，预测rect=False；首帧前只初始化后端核对实际绑定和步长，不额外跑整图。CPU优先ONNX、CUDA优先TensorRT FP16，再回退同尺寸PT。core/model_export_cache.py在原PT同目录生成同名.onnx/.engine及独立.meta.json，按PT内容SHA、尺寸、静态batch=1、精度、环境与设备校验；不信任旧同名文件，目录内短期工作区导出并验证后原子替换，原PT不改。根model_cache已按用户要求删除，不搬迁、不再创建；目录不可写回退同尺寸PT。配置/哈希/导出仅在模型加载时处理，不入逐帧路径。缺旁置文件旧模型才保留原动态请求/旧静态兼容行为。
+- 有模型旁置配置时，原图/拼图与静态导出统一使用配置(H,W)，预测rect=False；首帧前只初始化后端核对实际绑定和步长，不额外跑整图。CPU优先ONNX、CUDA优先TensorRT FP16，再回退同尺寸PT。core/model_export_cache.py在原PT同目录生成同名.onnx/.engine及独立.meta.json，按PT内容SHA、尺寸、静态batch=1、精度、环境与设备校验；不信任旧同名文件，目录内短期工作区导出并验证后原子替换，原PT不改。根model_cache已按用户要求删除，不搬迁、不再创建；目录不可写回退同尺寸PT。配置/哈希/导出仅在模型加载时处理，不入逐帧路径。缺旁置文件旧模型才保留原动态请求/旧静态兼容行为。
 - yolo_ms含本轮全部Ultralytics调用及内部前后处理/回退，GPU同步；主进程整轮另含截图/队列/轮询，子进程performance也不等于物理显示延迟。
 - ONNX加载前比较Python包装/原生库主次修订版本，混装则明确回退PT；不只相信安装记录。requirements锁定ORT1.26.0、onnx1.21.0和onnxslim0.1.94。导出显式simplify=False，应用再单独用已安装的onnxslim简化ONNX、保留元数据并校验；避免Ultralytics按CUDA是否可用自动叠装onnxruntime-gpu。缺导出依赖不自动安装，回退PT。导出校验格式version=3。
 - 权重仅在yolo/weights/<目录>/best.pt，新模型同目录必须提供model_config.yaml（模板yolo/model_config.example.yaml）；model描述不决定n/s结构，实际网络来自PT。训练仓库hey-three/yolo-for-han-card-tracker。一个模型混合原图与两阶段图，尺寸以真实训练批次为准（960×608为30:19，不是严格8:5），按牌局先划分，未启动训练或承诺200ms。
