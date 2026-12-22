@@ -120,13 +120,20 @@ class PipelineTests(unittest.TestCase):
         self.detector.restore_result.assert_called_once()
         self.assertEqual(self.detector.restore_result.call_args.args[2], [])
 
-    def test_cross_tile_or_padding_result_waits_without_full_fallback(self) -> None:
-        """灰边内的伪目标返回None等待下一帧，不回退整图。"""
+    def test_cross_tile_or_padding_result_is_ignored_without_dropping_frame(self) -> None:
+        """灰边内的伪目标直接忽略，不回退整图，也不影响同帧其他正常牌。"""
         self.detector.detect_packed.return_value = (raw_result([Detection("A", (0., 0., 2., 2.))]), 5.)
-        self.assertEqual(self.pipeline.detect(self.image, self.detector, self.regions), (None, 5.))
+        self.assertEqual(self.pipeline.detect(self.image, self.detector, self.regions), ("restored", 5.))
         self.detector.detect.assert_not_called()
-        self.detector.restore_result.assert_not_called()
+        self.assertEqual(self.detector.restore_result.call_args.args[2], [])
         self.assertEqual(self.pipeline.timings["model_calls"], 1.)
+        tile = self.plan.tiles[0]
+        self.detector.detect_packed.return_value = (raw_result([
+            Detection("A", (0., 0., 2., 2.)),
+            Detection("A", tile.project(self.card.bbox)),
+        ]), 5.)
+        self.assertEqual(self.pipeline.detect(self.image, self.detector, self.regions), ("restored", 5.))
+        self.assertEqual(len(self.detector.restore_result.call_args.args[2]), 1)
 
     def test_runtime_failure_waits_without_fallback_and_full_failure_propagates(self) -> None:
         """拼图后端失败返回None不回退原图，整图模式失败仍向上传播真实故障。"""

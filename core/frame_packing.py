@@ -280,38 +280,36 @@ class PackingPlan:
         return PackingPlan(self.size, tiles, canvas_size)
 
     def restore(self, detections: Sequence[Detection]) -> tuple[list[Detection], str]:
-        """还原检测并消除跨块同类副本，未解决切边要求回退，异类候选交统一过滤。
+        """还原检测并消除跨块同类副本；忽略灰缝伪框和内部切口残片，绝不整帧作废。
 
         Args:
             detections: 当前画布的像素检测；同一原始帧，不跨帧合并。
         Returns:
-            (原图检测, 不可靠原因)；原因非空必须丢弃，按阶段复查或等待下一帧。
+            (原图检测, 空字符串)；异类同位置候选交由下游统一过滤器处理。
         """
         safe: list[tuple[Detection, int]] = []
         user_border: list[tuple[Detection, int]] = []
-        clipped: list[Detection] = []
         for detection in detections:
             a, b, c, d = detection.bbox
             owners = [(i, t) for i, t in enumerate(self.tiles)
                       if t.bounds[0] <= (a+c)/2 < t.bounds[2] and t.bounds[1] <= (b+d)/2 < t.bounds[3]]
             if len(owners) != 1:
-                return [], "检测落在拼图间隔或跨越图块"
+                # 忽略落在图块间隔或留白区域的伪框，不影响同帧其余正常牌面。
+                continue
             index, tile = owners[0]
             x1, y1, x2, y2 = tile.bounds
             crossing = a < x1 or b < y1 or c > x2 or d > y2
-            # 模型框可能越过切口少量像素。先截到唯一中心归属块，再要求完整副本覆盖，
-            # 不能让本可由另一块完整识别的残片强制整轮回退，也不能直接发布截短目标。
             a, b, c, d = max(a, x1), max(b, y1), min(c, x2), min(d, y2)
             sx, sy, ex, ey = tile.source
-            restored = Detection(detection.name, tile.unproject((a, b, c, d)), detection.confidence)
-            # 用户框外由用户负责，不把贴人工框边的牌当作算法切坏而整帧拒收。
+            # 紧贴算法内部切口线的半截牌由相邻重叠裁片里的完整画面负责识别，此处直接忽略。
             outer = tile.source_region or (0, 0, *self.size)
             cut = ((crossing and tile.source_region is None)
                    or (sx > outer[0] and a <= x1+2) or (sy > outer[1] and b <= y1+2)
                    or (ex < outer[2] and c >= x2-2) or (ey < outer[3] and d >= y2-2))
             if cut:
-                clipped.append(restored)
-            elif tile.source_region is not None and (a <= x1+2 or b <= y1+2 or c >= x2-2 or d >= y2-2):
+                continue
+            restored = Detection(detection.name, tile.unproject((a, b, c, d)), detection.confidence)
+            if tile.source_region is not None and (a <= x1+2 or b <= y1+2 or c >= x2-2 or d >= y2-2):
                 user_border.append((restored, index))
             else:
                 safe.append((restored, index))
@@ -333,11 +331,6 @@ class PackingPlan:
             if not any(old_index != index and _covers_fragment(old, detection)
                        and overlap(old.bbox, detection.bbox) < .65 for old, old_index in kept):
                 kept.append((detection, index))
-        for fragment in clipped:
-            # 切口碎片可能错分类，以完整副本为准；但必须覆盖碎片本身的大部分。
-            # 不能用较小框作分母，否则一个大残片包含一张完整牌就可能被整体丢弃。
-            if not any(_covers_fragment(whole, fragment) for whole, _ in kept):
-                return [], "切边目标缺少完整副本"
         return [d for d, _ in kept], ""
 
 

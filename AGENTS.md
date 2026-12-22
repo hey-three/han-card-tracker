@@ -46,9 +46,9 @@
 - 自动几何initial是定位通知，Controller不得直接初始化扣牌。底牌不要求三张，也不作必需几何锚点；底牌漏检时允许凭至少2张稳定下部手牌先完成几何定位以支持无底牌兜底开局。中央翻牌不等于上方底牌到位。
 - 自动长宽比变化超过5%只重学几何，保留本局历史；未知/歧义暂停，不保证中途恢复或所有皮肤兼容。
 - 旧布局缺mode视manual。PACKED_INFERENCE/packed_inference是所有手动布局共用的布尔偏好，缺省true；自动不受影响，切手动原图/拼图不重扣牌。
-- 手动拼图WAIT_BEGIN/HAS_STARTED在空桌面或已有底牌时只拼底牌+手牌二区；无底牌但已检出至少2张本家手牌时扩为五区拼图以探测出牌支持兜底开局；首扣进入STARTED_RECORD_CARD后持续拼五区，以支持双区域结束判断。手动拼图全程仅执行拼图推理，不做同帧整图回退或原图复查；切口还原不可靠或拼图异常时返回未知等待下一帧。
+- 手动拼图WAIT_BEGIN/HAS_STARTED在空桌面或已有底牌时只拼底牌+手牌二区；无底牌但已检出至少2张本家手牌时扩为五区拼图以探测出牌支持兜底开局；首扣进入STARTED_RECORD_CARD后持续拼五区，以支持双区域结束判断。手动拼图全程仅执行拼图推理，不做同帧整图回退或原图复查；拼图异常时返回未知等待下一帧。
 - 用户框就是源边界，向内取整，只用1e-7像素误差容差；不向四周或下沿扩框，不为框外牌补救。内部保护重叠也只在原框内。
-- Tile.source_region区分人工边界与内部切口。内部残片须完整副本覆盖85%自身面积；人工边缘可接受但有完整副本时仍优先去重。按原位置/类别去重，不能按牌点去重。
+- Tile.source_region区分人工边界与内部切口。落在图块灰缝中的伪框与紧贴内部切口线的残片直接忽略（由相邻重叠裁片里的完整画面负责识别），绝不整帧作废；人工边缘可接受但有完整副本时仍优先去重。按原位置/类别去重，不能按牌点去重。
 - core/model_input.py在加载所选best.pt时读取同目录model_config.yaml，width/height为正的32倍数、resize:letterbox、rect:false；新增模型必须附带该文件，已有非法文件报错，仅缺文件旧模型兼容768×480画布。正式拼图使用所选模型的实际像素(W,H)，不是仅比例固定；config/packing_profile.py保留后备尺寸、阶段区域及INITIAL_REGION_SCALES。初值底牌1.652110、手牌0.703958、上下家约1、本家出牌0.836045；不在无底牌时试探放大。
 - core/packing_scales.py复用当前检测框学习普通单牌高度，排除大小王长框。三帧最高/最低≤1.2确认，10%迟滞、权重0.25～8；测准底牌和参照后优先出牌、其次手牌，底牌目标多12%。未知/空区中断未确认测量。
 - 布局、截图尺寸、模型、显式重置和检测方式切换隔离学习，二区→四区保留参照。规划缓存只存几何和画布，每帧重新识别；不旋转、不拉伸裁片。make_square_plan是历史/对照接口，正式用加权make_rect_plan。
@@ -94,7 +94,7 @@
 - 版本号单一真源为config/version.py（APP_VERSION/APP_VERSION_TAG，当前v0.5.0），采用标准三段语义化版本vMAJOR.MINOR.PATCH，供打包脚本与界面关于页共用；后续发布仅维护main分支与小写vX.Y.Z标签，不新建版本号分支。
 - Windows发布由scripts/build_release.py及scripts/packaging/han_tracker.spec生成，CPU与CPU/GPU必须使用不同PyTorch轮子。CPU运行钩子在导入配置前声明CPU_ONLY_BUILD，设备仅CPU且拒绝cuda；CPU/GPU保留两种选择。冻结入口先freeze_support再导入Qt并处理windowed空标准流。环境和产物均在artifacts/并忽略Git；发布使用独立默认配置，关闭诊断/预览并选原图，不复制个人配置/诊断/日志/模型机器缓存。需实际冻结EXE验证Qt资源、Worker与spawn模型调用，再上传两包及SHA256。
 - 预览标签统一上/下/本/底/手，默认495逻辑像素。自动底牌框必须原样显示bottom_region实际判断边界，空区也显示；只有尚未定位手牌保留search:示意，不得再用宽泛底牌示意替代真实范围。拼图按实际Plan标裁片名称。
-- core/detection_filter.py在原图坐标恢复后、区域解析前统一过滤同位置候选：IoU≥0.65通常取最高置信度，同分保留先出现者；J与大小王同位置或符合竖排内嵌字母几何时优先大小王，不额外增加大小王置信度门槛。不同位置相同点数保留。拼图异类完整候选保留到统一过滤器，不再仅因类别冲突回退；内部残片仍优先完整副本，不能拿残片高分替代完整牌。原始调用证据保留；final_boxes为过滤后结果，visual_filter记录duplicate_detections_resolved、策略与移除项，visual_filter_ms包含于布局阶段。不钳制剩余计数，不恢复本家出牌补扣。
+- core/detection_filter.py在原图坐标恢复后、区域解析前统一过滤同位置候选：IoU≥0.65通常取最高置信度，同分保留先出现者；J与大小王同位置或符合竖排内嵌字母几何时优先大小王，不额外增加大小王置信度门槛。不同位置相同点数保留。拼图异类完整候选保留到统一过滤器，不再仅因类别冲突回退；紧贴内部切口线的残片在还原阶段直接忽略，不能拿残片高分替代完整牌也不整帧作废。原始调用证据保留；final_boxes为过滤后结果，visual_filter记录duplicate_detections_resolved、策略与移除项，visual_filter_ms包含于布局阶段。不钳制剩余计数，不恢复本家出牌补扣。
 
 - 回归：python -X faulthandler -B -m unittest discover -s tests -v；doctest见排查文档。常规测试不加载真实模型，Qt offscreen；配置测试仅tests/.tmp，主动销毁窗口/DeferredDelete防跨测试遗留事件。原生窗口、截图和DPI测试另以windows平台执行。
 - 模型、真实截图、GPU/静态后端、打包与Android需分别验收；不要把单测、真实spawn测试或静态图调用说成完整实战。依赖锁定环境与既有本机验证环境不同。

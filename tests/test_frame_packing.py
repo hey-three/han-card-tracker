@@ -48,14 +48,15 @@ class PackingTests(unittest.TestCase):
         self.assertEqual(reason, '')
         self.assertEqual([(c.name, c.bbox) for c in cards], [('ten', (530., 30., 560., 80.))])
 
-    def test_unprotected_cut_and_cross_gap_are_rejected(self) -> None:
-        """没有完整副本的残片和跨画布间隙的框都要求复查。"""
+    def test_unprotected_cut_and_cross_gap_are_ignored_without_dropping_frame(self) -> None:
+        """孤立切口残片和跨画布间隙的伪框会被忽略，但不丢弃同帧其余正常牌。"""
         plan = make_plan((1000, 200), [(0., 0., 1., 1.)])
+        normal = Detection('K', (100., 30., 120., 80.), .95)
         for box in ((530., 30., 540., 80.), (10., 190., 30., 210.)):
             with self.subTest(box=box):
-                cards, reason = plan.restore([Detection('A', box)])
-                self.assertEqual(cards, [])
-                self.assertTrue(reason)
+                cards, reason = plan.restore([Detection('A', box), normal])
+                self.assertEqual(reason, '')
+                self.assertEqual([(c.name, c.bbox) for c in cards], [('K', (100., 30., 120., 80.))])
 
     def test_overlapping_regions_are_unioned_before_splitting(self) -> None:
         """原始区域重叠不会先复制成两份不受控输入。"""
@@ -122,12 +123,15 @@ class PackingTests(unittest.TestCase):
         self.assertEqual(reason, '')
         self.assertEqual([card.name for card in resolve_duplicate_detections(restored)[0]], ['A'])
 
-    def test_fixed_canvas_padding_is_not_a_card_region(self) -> None:
-        """灰色留白中的伪检测必须触发原图回退。"""
+    def test_fixed_canvas_padding_is_ignored_without_dropping_valid_cards(self) -> None:
+        """灰色留白中的伪检测直接忽略，不作为牌面发布也不影响正常牌。"""
         plan = make_plan((1000, 200), [(0., 0., 1., 1.)]).fit()
         cards, reason = plan.restore([Detection('A', (1., 1., 4., 4.))])
-        self.assertEqual(cards, [])
-        self.assertTrue(reason)
+        self.assertEqual((cards, reason), ([], ''))
+        valid = Detection('Q', plan.tiles[0].project((100., 30., 120., 80.)), .92)
+        cards, reason = plan.restore([Detection('A', (1., 1., 4., 4.)), valid])
+        self.assertEqual(reason, '')
+        self.assertEqual([c.name for c in cards], ['Q'])
 
     def test_scaled_cut_fragment_uses_whole_copy(self) -> None:
         """统一缩放后切口残片仍由另一图块完整副本替代。"""

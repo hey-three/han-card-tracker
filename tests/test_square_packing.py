@@ -93,17 +93,17 @@ class SquarePackingTests(unittest.TestCase):
             for actual, expected in zip(tile.unproject(tile.project(box)), box):
                 self.assertAlmostEqual(actual, expected)
 
-    def test_large_cut_fragment_is_not_removed_by_a_small_contained_card(self) -> None:
-        """大残片内仅有一张小完整牌，不能把残片整体当作已覆盖而丢弃。"""
+    def test_cut_fragment_is_ignored_and_whole_card_is_preserved(self) -> None:
+        """切口残片直接忽略，同帧相邻裁片中的完整牌仍正常保留，不整帧作废。"""
         left, right = Tile((0, 0, 540, 200), 0, 0), Tile((460, 0, 1000, 200), 0, 205)
         plan = PackingPlan((1000, 200), [left, right])
         cards, reason = plan.restore([Detection("A", left.project((470., 30., 490., 80.))),
                                       Detection("K", right.project((460., 10., 550., 130.)))])
-        self.assertEqual(cards, [])
-        self.assertIn("缺少完整副本", reason)
+        self.assertEqual(reason, "")
+        self.assertEqual([c.name for c in cards], ["A"])
 
-    def test_fragment_crossing_tile_edge_can_use_its_whole_source_copy(self) -> None:
-        """越界一像素的切口碎片有完整副本时可舍弃，否则必须整图复查。"""
+    def test_fragment_crossing_tile_edge_is_discarded_without_rejecting_frame(self) -> None:
+        """越界一像素的切口碎片直接丢弃，有完整副本时保留完整副本，单独出现也不报错。"""
         left, right = Tile((0, 0, 540, 200), 0, 0), Tile((460, 0, 1000, 200), 20, 205)
         plan = PackingPlan((1000, 200), [left, right])
         fragment = Detection("K", right.project((459., 40., 480., 60.)))
@@ -112,7 +112,7 @@ class SquarePackingTests(unittest.TestCase):
         self.assertEqual(reason, "")
         self.assertEqual(len(cards), 1)
         self.assertEqual(cards[0].name, "A")
-        self.assertTrue(plan.restore([fragment])[1])
+        self.assertEqual(plan.restore([fragment]), ([], ""))
 
     def test_invalid_inputs_are_rejected(self) -> None:
         """非法尺寸、区域和保护参数不能产生部分拼图。"""

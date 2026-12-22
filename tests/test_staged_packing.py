@@ -95,7 +95,7 @@ class StagedPackingTests(unittest.TestCase):
             self.assertTrue(21 <= a < c <= 79 and 31 <= b < d <= 89)
 
     def test_user_border_is_not_mistaken_for_internal_cut(self) -> None:
-        """人工外边界可接受模型识别结果，内部切口仍必须有完整副本。"""
+        """人工外边界可接受模型识别结果，内部切口残片直接忽略但不整帧拒收。"""
         plan = make_rect_plan((1000, 800), [(.2, .2, .8, .3)], [1.])
         tile = next(t for t in plan.tiles if t.source[0] == 200)
         cards, reason = plan.restore([Detection('A', tile.project((200., 170., 220., 210.)))])
@@ -103,9 +103,12 @@ class StagedPackingTests(unittest.TestCase):
         self.assertEqual(len(cards), 1)
         internal = next(t for t in plan.tiles if t.source[2] < 800)
         edge = float(internal.source[2])
-        cards, reason = plan.restore([Detection('K', internal.project((edge-20., 170., edge, 210.)))])
-        self.assertEqual(cards, [])
-        self.assertIn('缺少完整副本', reason)
+        cards, reason = plan.restore([
+            Detection('A', tile.project((200., 170., 220., 210.))),
+            Detection('K', internal.project((edge-20., 170., edge, 210.))),
+        ])
+        self.assertEqual(reason, '')
+        self.assertEqual([c.name for c in cards], ['A'])
 
     def test_overlapping_user_border_fragment_uses_complete_copy(self) -> None:
         """用户两框重叠时，人工边缘残片也不能把同一张牌计算两次。"""
