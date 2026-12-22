@@ -479,12 +479,17 @@ class GameController:
         """
         allowed = {
             "DEBUG_MODE", "SHOW_CURRENT_SCREENSHOT", "RESET_TIME", "FRAME_LENGTH", "PACKED_INFERENCE",
-            "YOLO_CONFIDENCE_THRESHOLD", "YOLO_IOU_THRESHOLD", "FULL_DIAGNOSTICS", "DIAGNOSTIC_DISK_GIB",
+            "OPENING_TRIGGER", "YOLO_CONFIDENCE_THRESHOLD", "YOLO_IOU_THRESHOLD",
+            "FULL_DIAGNOSTICS", "DIAGNOSTIC_DISK_GIB",
         }
         if not set(updates).issubset(allowed):
             raise ValueError("存在不能直接热更新的属性")
         previous = settings.runtime_snapshot()
         settings.apply_runtime_settings(updates)
+        if "OPENING_TRIGGER" in updates and settings.OPENING_TRIGGER != "bottom_or_hand":
+            if isinstance(self.tracker, DoudizhuTracker) and self.tracker.state == settings.WAIT_BEGIN:
+                self.tracker._seen_twenty_hand = None
+                self.tracker._seen_self_plays.clear()
         if 'FULL_DIAGNOSTICS' in updates or 'DIAGNOSTIC_DISK_GIB' in updates:
             recorder = getattr(self, 'diagnostics', None)
             old_quota = recorder.limits.disk if recorder is not None else None

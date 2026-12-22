@@ -147,9 +147,11 @@ class DoudizhuTracker(BaseCardTracker):
         """判断等待开局期是否需在手动拼图中纳入出牌区以支持无底牌兜底开局。
 
         Returns:
-            无底牌且已检出本家有效手牌时返回 True，空桌面或已有底牌时返回 False。
+            仅在启用底牌与手牌触发且当前无底牌但已检出本家有效手牌时返回 True；
+            仅底牌模式、空桌面或已有底牌时返回 False。
         """
-        if self.state != WAIT_BEGIN or self._bottom_visible or not self._hand_cleared_for_next_round:
+        if (settings.OPENING_TRIGGER != "bottom_or_hand" or self.state != WAIT_BEGIN
+                or self._bottom_visible or not self._hand_cleared_for_next_round):
             return False
         hand_cache = self.frame_caches.get("player_hand", [])
         return (bool(hand_cache) and len(hand_cache[-1]) >= 2) or self._seen_twenty_hand is not None
@@ -369,11 +371,13 @@ class DoudizhuTracker(BaseCardTracker):
         return "landlord_cards"
 
     def should_start_game(self) -> bool:
-        """底牌连续 FRAME_LENGTH 帧有牌，或满足无底牌手牌与出牌守恒条件时开局。"""
+        """按 OPENING_TRIGGER 决定仅底牌开局，或允许底牌与无底牌手牌守恒兜底开局。"""
         if self._bottom_visible and self._bottom_start_frames >= self._required_frames():
             self._fallback_initial_hand = None
             self._fallback_self_play = None
             return True
+        if settings.OPENING_TRIGGER != "bottom_or_hand":
+            return False
         known = getattr(self, "_known_in_frame", None)
         if known is None:
             known = {key for key, cache in self.frame_caches.items() if cache}

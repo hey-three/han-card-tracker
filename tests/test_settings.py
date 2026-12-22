@@ -152,6 +152,17 @@ class SettingsTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(error):
                 settings.save_setting("frame_length", value)
 
+    def test_opening_trigger_validation_and_persistence(self) -> None:
+        """校验并持久化开局触发方式，拒绝非字符串或未知模式。"""
+        settings.save_opening_trigger("bottom_or_hand")
+        self.assertEqual(settings.OPENING_TRIGGER, "bottom_or_hand")
+        self.assertEqual(read_config(str(self.path))["opening_trigger"], "bottom_or_hand")
+        settings.save_opening_trigger("bottom_only")
+        self.assertEqual(settings.OPENING_TRIGGER, "bottom_only")
+        for bad, error in (("invalid", ValueError), ("", ValueError), (True, TypeError), (1, TypeError)):
+            with self.subTest(bad=bad), self.assertRaises(error):
+                settings.save_setting("opening_trigger", bad)
+
     def test_auto_layout_saves_without_any_region_coordinates(self) -> None:
         """自动模式仅保存窗口标题，进程快照仍能完整校验。"""
         settings.save_window_layout("Auto", "Game", {}, mode="auto")

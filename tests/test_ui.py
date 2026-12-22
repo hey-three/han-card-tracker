@@ -502,6 +502,44 @@ class UITests(unittest.TestCase):
             [self.window.btn_settings, self.window.btn_pause, self.window.btn_reset],
         )
 
+    def test_opening_trigger_setting_and_updated_labels(self) -> None:
+        """基本与高级设置采用通俗文案，开局触发等后端确认才落盘、失败回滚。"""
+        from PySide6.QtWidgets import QLabel
+        with patch.object(settings, 'OPENING_TRIGGER', 'bottom_only'):
+            dialog = SettingsDialog(self.window)
+            self.addCleanup(dialog.close)
+            self.window._settings_dialog = dialog
+            dialog.opening_trigger_changed.connect(self.window.on_opening_trigger_changed)
+            self.assertEqual(
+                [dialog.combo_panel_arrangement.itemText(i) for i in range(dialog.combo_panel_arrangement.count())],
+                ['上下排列', '左右排列'],
+            )
+            self.assertEqual(
+                [dialog.combo_opening_trigger.itemText(i) for i in range(dialog.combo_opening_trigger.count())],
+                ['仅底牌', '底牌与手牌'],
+            )
+            self.assertEqual(dialog.combo_opening_trigger.currentIndex(), 0)
+            basic_labels = {label.text() for label in dialog.tab1.findChildren(QLabel)}
+            advanced_labels = {label.text() for label in dialog.tab2.findChildren(QLabel)}
+            for expected in ('开局触发：', 'YOLO 模型：', 'YOLO 设备：', '窗口置顶：', '显示出牌记录：', '显示状态提示：', '显示识别耗时：'):
+                self.assertIn(expected, basic_labels)
+            for expected in ('识别置信度：', '检测间隔：', '结束等待时长：', '确认帧数：', 'YOLO 实时预览：'):
+                self.assertIn(expected, advanced_labels)
+            self.window.worker.state = 'ready'
+            with patch.object(self.window.worker, 'update_settings', return_value=77) as update_call:
+                dialog.combo_opening_trigger.setCurrentIndex(1)
+                update_call.assert_called_once_with({'OPENING_TRIGGER': 'bottom_or_hand'})
+            self.assertEqual(settings.OPENING_TRIGGER, 'bottom_only')
+            self.window.worker.command_completed.emit(77, 'update_settings', True, '')
+            self.assertEqual(settings.OPENING_TRIGGER, 'bottom_or_hand')
+            with patch.object(self.window.worker, 'update_settings', return_value=78):
+                dialog.combo_opening_trigger.setCurrentIndex(0)
+            with patch('ui.main_window.QMessageBox.warning'):
+                self.window.worker.command_completed.emit(78, 'update_settings', False, 'rejected')
+            self.assertEqual(settings.OPENING_TRIGGER, 'bottom_or_hand')
+            self.assertEqual(dialog.combo_opening_trigger.currentIndex(), 1)
+            self.window._settings_dialog = None
+
     def test_settings_keeps_detection_running_and_preserves_manual_pause(self) -> None:
         """设置嵌套事件循环继续检测，关闭不打断连续帧，手动暂停仍有效。"""
         for paused in (False, True):

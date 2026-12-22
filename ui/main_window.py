@@ -322,6 +322,7 @@ class CardUI(QMainWindow):
         dialog.layout_edit_requested.connect(lambda name: self.on_layout_editor_clicked(dialog, name))
         dialog.layout_status_changed.connect(self.on_show_layout_status_changed)
         dialog.panel_arrangement_changed.connect(self.on_panel_arrangement_changed)
+        dialog.opening_trigger_changed.connect(self.on_opening_trigger_changed)
         dialog.set_current_always_on_top(settings.ALWAYS_ON_TOP)
         if settings.ALWAYS_ON_TOP:
             dialog.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
@@ -370,6 +371,8 @@ class CardUI(QMainWindow):
         from config.settings import SHOW_PLAYED_CARDS
         dialog.set_current_show_played_cards(SHOW_PLAYED_CARDS)
         dialog.set_current_panel_arrangement(settings.PANEL_ARRANGEMENT)
+        dialog.set_current_opening_trigger(str(self.settings_controller.value_for_display(
+            'opening_trigger', settings.OPENING_TRIGGER)))
 
         # 设置当前调试模式
         from config.settings import DEBUG_MODE
@@ -945,6 +948,16 @@ class CardUI(QMainWindow):
         if index in (0, 1):
             self._apply_setting('packed_inference', index == 0, 'PACKED_INFERENCE',
                                 after=self._clear_input_preview)
+
+    def on_opening_trigger_changed(self, index: int) -> None:
+        """后端确认后保存开局触发方式，不清空正在进行的牌局。
+
+        Args:
+            index: 0为仅底牌（bottom_only），1为底牌与手牌（bottom_or_hand）。
+        """
+        if index in (0, 1):
+            mode = 'bottom_or_hand' if index == 1 else 'bottom_only'
+            self._apply_setting('opening_trigger', mode, 'OPENING_TRIGGER')
 
     def _clear_input_preview(self) -> None:
         """检测方式切换确认后丢弃旧画面，设置窗口关闭并继续检测后接收新帧。"""

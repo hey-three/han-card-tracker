@@ -106,25 +106,43 @@ class BottomStartGateTests(unittest.TestCase):
         self.assertEqual(self.tracker.remain_cards["Q"], 3)
         self.assertFalse(self.tracker.awaiting_next_round)
 
+    def test_bottom_only_mode_blocks_bottomless_opening_and_table_scan(self) -> None:
+        """默认仅底牌模式下，无底牌时即使手牌满 20 张或配对手出牌也不开局、不扩为五区探测。"""
+        with patch.object(settings, "OPENING_TRIGGER", "bottom_only"):
+            self.tracker = DoudizhuTracker()
+            for _ in range(4):
+                self.feed([], HAND_20)
+                self.assertFalse(self.tracker.needs_opening_table_scan)
+            for _ in range(4):
+                self.feed([], HAND_17, left_play=["A", "A"])
+                self.assertFalse(self.tracker.needs_opening_table_scan)
+            self.assertEqual(self.tracker.state, settings.WAIT_BEGIN)
+            self.assertEqual(sum(self.tracker.remain_cards.values()), 54)
+            for _ in range(3):
+                self.feed(["3"], HAND_20)
+            self.assertEqual(self.tracker.state, settings.STARTED_RECORD_CARD)
+            self.assertEqual(sum(self.tracker.remain_cards.values()), 34)
+
     def test_bottomless_bidding_17_cards_alone_never_starts_prematurely(self) -> None:
-        """无底牌且无人合法出牌时，叫地主17张及3张散牌干扰不会提前扣牌，抢地主20张正常扣20张。"""
-        for _ in range(4):
-            self.feed([], HAND_17)
-        for _ in range(4):
-            self.feed([], HAND_17, left_play=["A", "K", "5"])
-        self.assertEqual(self.tracker.state, settings.WAIT_BEGIN)
-        self.assertEqual(sum(self.tracker.remain_cards.values()), 54)
-        for _ in range(2):
+        """底牌与手牌模式下，无底牌且无人合法出牌时叫地主17张不提前扣牌，抢地主20张正常扣20张。"""
+        with patch.object(settings, "OPENING_TRIGGER", "bottom_or_hand"):
+            for _ in range(4):
+                self.feed([], HAND_17)
+            for _ in range(4):
+                self.feed([], HAND_17, left_play=["A", "K", "5"])
+            self.assertEqual(self.tracker.state, settings.WAIT_BEGIN)
+            self.assertEqual(sum(self.tracker.remain_cards.values()), 54)
+            for _ in range(2):
+                self.feed([], HAND_20)
+            self.assertEqual(self.tracker.state, settings.WAIT_BEGIN)
             self.feed([], HAND_20)
-        self.assertEqual(self.tracker.state, settings.WAIT_BEGIN)
-        self.feed([], HAND_20)
-        self.assertEqual(self.tracker.state, settings.STARTED_RECORD_CARD)
-        self.assertEqual(sum(self.tracker.remain_cards.values()), 34)
-        self.assertEqual(self.tracker.remain_cards["大"], 0)
+            self.assertEqual(self.tracker.state, settings.STARTED_RECORD_CARD)
+            self.assertEqual(sum(self.tracker.remain_cards.values()), 34)
+            self.assertEqual(self.tracker.remain_cards["大"], 0)
 
     def test_bottomless_landlord_instant_play_reconstructs_full_20_cards(self) -> None:
-        """地主拿到 20 张后立即打出 5 张（0 帧静止 20 张），按 15+5=20 满 FRAME_LENGTH 帧还原首扣。"""
-        with patch.object(settings, "FRAME_LENGTH", 4):
+        """底牌与手牌模式下，地主拿到 20 张后立即打出 5 张，按 15+5=20 满 FRAME_LENGTH 帧还原首扣。"""
+        with patch.multiple(settings, FRAME_LENGTH=4, OPENING_TRIGGER="bottom_or_hand"):
             self.tracker = DoudizhuTracker()
             played_five = ["3", "4", "5", "6", "7"]
             remaining_fifteen = make_cards({"3": 3, "4": 3, "5": 3, "6": 3, "7": 2, "大": 1})
@@ -137,41 +155,43 @@ class BottomStartGateTests(unittest.TestCase):
             self.assertEqual(self.tracker.show_cards["self"], [played_five])
 
     def test_bottomless_landlord_one_frame_20_then_fast_transient_play(self) -> None:
-        """变成 20 张仅拍到 1 帧就打出 3 张，且本家出牌仅闪现 1 帧即消失，仍按子集差还原 20 张。"""
-        self.feed([], HAND_17)
-        self.feed([], HAND_20)
-        played_three = ["7", "7", "7"]
-        remaining_seventeen = make_cards({"3": 4, "4": 4, "5": 4, "6": 4, "大": 1})
-        self.feed([], remaining_seventeen, self_play=played_three)
-        self.feed([], remaining_seventeen, self_play=[])
-        self.assertEqual(self.tracker.state, settings.WAIT_BEGIN)
-        self.feed([], remaining_seventeen, self_play=[])
-        self.assertEqual(self.tracker.state, settings.STARTED_RECORD_CARD)
-        self.assertEqual(sum(self.tracker.remain_cards.values()), 34)
-        self.assertEqual(self.tracker.remain_cards["7"], 1)
-        self.assertEqual(self.tracker.show_cards["self"], [played_three])
-        for _ in range(3):
-            self.feed([], make_cards({"3": 3, "4": 4, "5": 4, "6": 4, "大": 1}), self_play=["3"])
-        self.assertEqual(self.tracker.show_cards["self"], [played_three, ["3"]])
+        """底牌与手牌模式下，20 张仅拍到 1 帧就打出 3 张且出牌闪现 1 帧，仍按子集差还原 20 张。"""
+        with patch.object(settings, "OPENING_TRIGGER", "bottom_or_hand"):
+            self.feed([], HAND_17)
+            self.feed([], HAND_20)
+            played_three = ["7", "7", "7"]
+            remaining_seventeen = make_cards({"3": 4, "4": 4, "5": 4, "6": 4, "大": 1})
+            self.feed([], remaining_seventeen, self_play=played_three)
+            self.feed([], remaining_seventeen, self_play=[])
+            self.assertEqual(self.tracker.state, settings.WAIT_BEGIN)
+            self.feed([], remaining_seventeen, self_play=[])
+            self.assertEqual(self.tracker.state, settings.STARTED_RECORD_CARD)
+            self.assertEqual(sum(self.tracker.remain_cards.values()), 34)
+            self.assertEqual(self.tracker.remain_cards["7"], 1)
+            self.assertEqual(self.tracker.show_cards["self"], [played_three])
+            for _ in range(3):
+                self.feed([], make_cards({"3": 3, "4": 4, "5": 4, "6": 4, "大": 1}), self_play=["3"])
+            self.assertEqual(self.tracker.show_cards["self"], [played_three, ["3"]])
 
     def test_bottomless_farmer_17_cards_with_opponent_play_and_fast_follow(self) -> None:
-        """无底牌时农民 17 张配对手稳定出牌，或农民秒跟后 15+2=17 配对手出牌，均按 FRAME_LENGTH 开局。"""
-        for _ in range(2):
+        """底牌与手牌模式下，农民 17 张或秒跟后 15+2=17 配对手出牌，均按 FRAME_LENGTH 开局。"""
+        with patch.object(settings, "OPENING_TRIGGER", "bottom_or_hand"):
+            for _ in range(2):
+                self.feed([], HAND_17, left_play=["A", "A"])
+            self.assertEqual(self.tracker.state, settings.WAIT_BEGIN)
             self.feed([], HAND_17, left_play=["A", "A"])
-        self.assertEqual(self.tracker.state, settings.WAIT_BEGIN)
-        self.feed([], HAND_17, left_play=["A", "A"])
-        self.assertEqual(self.tracker.state, settings.STARTED_RECORD_CARD)
-        self.assertEqual(sum(self.tracker.remain_cards.values()), 54 - 17 - 2)
-        self.assertEqual(self.tracker.show_cards["left"], [["A", "A"]])
+            self.assertEqual(self.tracker.state, settings.STARTED_RECORD_CARD)
+            self.assertEqual(sum(self.tracker.remain_cards.values()), 54 - 17 - 2)
+            self.assertEqual(self.tracker.show_cards["left"], [["A", "A"]])
 
-        self.tracker.reset()
-        rem_15 = make_cards({"3": 2, "4": 4, "5": 4, "6": 4, "7": 1})
-        for _ in range(3):
-            self.feed([], rem_15, self_play=["3", "3"], right_play=["K", "K"])
-        self.assertEqual(self.tracker.state, settings.STARTED_RECORD_CARD)
-        self.assertEqual(sum(self.tracker.remain_cards.values()), 54 - 17 - 2)
-        self.assertEqual(self.tracker.show_cards["self"], [["3", "3"]])
-        self.assertEqual(self.tracker.show_cards["right"], [["K", "K"]])
+            self.tracker.reset()
+            rem_15 = make_cards({"3": 2, "4": 4, "5": 4, "6": 4, "7": 1})
+            for _ in range(3):
+                self.feed([], rem_15, self_play=["3", "3"], right_play=["K", "K"])
+            self.assertEqual(self.tracker.state, settings.STARTED_RECORD_CARD)
+            self.assertEqual(sum(self.tracker.remain_cards.values()), 54 - 17 - 2)
+            self.assertEqual(self.tracker.show_cards["self"], [["3", "3"]])
+            self.assertEqual(self.tracker.show_cards["right"], [["K", "K"]])
 
 
 if __name__ == "__main__":

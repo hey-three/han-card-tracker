@@ -237,19 +237,20 @@ class RoundLifecycleTests(unittest.TestCase):
                     self.assertEqual(sum(self.tracker.remain_cards.values()), 54-count)
 
     def test_middle_flip_without_top_bottom_never_starts_or_records(self) -> None:
-        """无底牌时单有 17 张叫地主或非法三张散牌均不提前扣牌；出现合法对手出牌时才兜底开局。"""
-        for manual in (False, True):
-            if manual:
-                self.use_manual_layout()
-            self.controller.reset()
-            self.feed(self.hand + row(["A", "K", "Q"], .22, .37), 6, bottom=[])
-            self.assertEqual(self.tracker.state, settings.WAIT_BEGIN)
-            self.assertEqual(sum(self.tracker.remain_cards.values()), 54)
-            self.assertTrue(all(not cards for cards in self.tracker.show_cards.values()))
-            self.feed(self.hand + row(["A", "K", "Q", "J", "ten"], .22, .37), 3, bottom=[])
-            self.assertEqual(self.tracker.state, settings.STARTED_RECORD_CARD)
-            self.assertEqual(sum(self.tracker.remain_cards.values()), 32)
-            self.assertEqual(self.tracker.show_cards["left"], [["A", "K", "Q", "J", "10"]])
+        """底牌与手牌模式下，无底牌时叫地主或散牌不扣牌，出现合法对手出牌才兜底开局。"""
+        with patch.object(settings, "OPENING_TRIGGER", "bottom_or_hand"):
+            for manual in (False, True):
+                if manual:
+                    self.use_manual_layout()
+                self.controller.reset()
+                self.feed(self.hand + row(["A", "K", "Q"], .22, .37), 6, bottom=[])
+                self.assertEqual(self.tracker.state, settings.WAIT_BEGIN)
+                self.assertEqual(sum(self.tracker.remain_cards.values()), 54)
+                self.assertTrue(all(not cards for cards in self.tracker.show_cards.values()))
+                self.feed(self.hand + row(["A", "K", "Q", "J", "ten"], .22, .37), 3, bottom=[])
+                self.assertEqual(self.tracker.state, settings.STARTED_RECORD_CARD)
+                self.assertEqual(sum(self.tracker.remain_cards.values()), 32)
+                self.assertEqual(self.tracker.show_cards["left"], [["A", "K", "Q", "J", "10"]])
 
     def test_bottom_count_or_class_changes_do_not_require_three_identical_cards(self) -> None:
         """底牌的一、二、三张及类别变化都只按存在性判断。"""
@@ -402,19 +403,27 @@ class RoundLifecycleTests(unittest.TestCase):
         self.controller.yolo_inferencer.detect_packed.assert_not_called()
 
     def test_before_bottom_appears_only_opening_tiles_are_inferred(self) -> None:
-        """无底牌且无人出牌时手动拼图先二区再五区探测桌面，但绝不偷偷回退整图或提前扣牌。"""
+        """仅底牌模式无底牌时始终保持二区；底牌与手牌模式先二区再五区探测，均不回退整图。"""
         self.use_manual_layout()
-        self.controller.reset()
-        self.controller.yolo_inferencer.reset_mock()
         settings.SHOW_CURRENT_SCREENSHOT = True
-        self.feed(self.hand, 1, bottom=[])
-        self.assertEqual(self.controller.last_performance['region_count'], 2.)
-        self.feed(self.hand, 5, bottom=[])
-        self.assertEqual(self.tracker.state, settings.WAIT_BEGIN)
-        self.controller.yolo_inferencer.detect.assert_not_called()
-        self.assertEqual(self.controller.yolo_inferencer.detect_packed.call_count, 6)
-        self.assertEqual(self.controller.last_performance['region_count'], 5.)
-        self.assertEqual(Image.open(BytesIO(self.controller.last_screenshot_jpeg)).size, PACKED_INPUT_SIZE)
+        with patch.object(settings, "OPENING_TRIGGER", "bottom_only"):
+            self.controller.reset()
+            self.controller.yolo_inferencer.reset_mock()
+            self.feed(self.hand, 5, bottom=[])
+            self.assertEqual(self.tracker.state, settings.WAIT_BEGIN)
+            self.controller.yolo_inferencer.detect.assert_not_called()
+            self.assertEqual(self.controller.last_performance['region_count'], 2.)
+        with patch.object(settings, "OPENING_TRIGGER", "bottom_or_hand"):
+            self.controller.reset()
+            self.controller.yolo_inferencer.reset_mock()
+            self.feed(self.hand, 1, bottom=[])
+            self.assertEqual(self.controller.last_performance['region_count'], 2.)
+            self.feed(self.hand, 5, bottom=[])
+            self.assertEqual(self.tracker.state, settings.WAIT_BEGIN)
+            self.controller.yolo_inferencer.detect.assert_not_called()
+            self.assertEqual(self.controller.yolo_inferencer.detect_packed.call_count, 6)
+            self.assertEqual(self.controller.last_performance['region_count'], 5.)
+            self.assertEqual(Image.open(BytesIO(self.controller.last_screenshot_jpeg)).size, PACKED_INPUT_SIZE)
 
     def test_empty_and_unknown_opening_results_never_infer_full_frame(self) -> None:
         """两区全空可继续等待，结果未知也不能以整图推理代替开局输入。"""

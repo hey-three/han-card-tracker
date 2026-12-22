@@ -354,6 +354,13 @@ if not isinstance(PANEL_ARRANGEMENT, str):
 if PANEL_ARRANGEMENT not in ('vertical', 'horizontal'):
     raise ValueError('panel_arrangement 必须是 vertical 或 horizontal')
 
+# 开局触发方式：bottom_only（仅检测到底牌开局，默认）或 bottom_or_hand（底牌或手牌守恒兜底均可开局）。
+OPENING_TRIGGER = config.get('opening_trigger', 'bottom_only')
+if not isinstance(OPENING_TRIGGER, str):
+    raise TypeError('opening_trigger 必须是字符串')
+if OPENING_TRIGGER not in ('bottom_only', 'bottom_or_hand'):
+    raise ValueError('opening_trigger 必须是 bottom_only 或 bottom_or_hand')
+
 class _LayoutOptions(TypedDict, total=False):
     """兼容旧配置的可选布局字段。
 
@@ -388,6 +395,7 @@ _SETTING_FIELDS: dict[str, tuple[str, type]] = {
     "always_on_top": ("ALWAYS_ON_TOP", bool),
     "show_played_cards": ("SHOW_PLAYED_CARDS", bool),
     "panel_arrangement": ("PANEL_ARRANGEMENT", str),
+    "opening_trigger": ("OPENING_TRIGGER", str),
     "debug_mode": ("DEBUG_MODE", bool),
     "show_current_screenshot": ("SHOW_CURRENT_SCREENSHOT", bool),
     "show_layout_status": ("SHOW_LAYOUT_STATUS", bool),
@@ -434,6 +442,8 @@ def _validate_setting(key: str, value: object) -> None:
         raise ValueError('当前是CPU版，使用GPU请下载CPU/GPU版')
     if key == "panel_arrangement" and value not in ("vertical", "horizontal"):
         raise ValueError('界面排列只能是 vertical 或 horizontal')
+    if key == "opening_trigger" and value not in ("bottom_only", "bottom_or_hand"):
+        raise ValueError('开局触发只能是 bottom_only 或 bottom_or_hand')
 
 
 def diagnostic_disk_bytes() -> int:
@@ -616,6 +626,21 @@ def save_model_choice(model_name: str) -> None:
         yaml.YAMLError: 序列化失败。
     """
     save_setting("yolo_model_name", model_name)
+
+
+def save_opening_trigger(opening_trigger: str) -> None:
+    """保存 opening_trigger，成功后同步内存。
+
+    Args:
+        opening_trigger: bottom_only（仅底牌）或 bottom_or_hand（底牌与手牌）。
+
+    Raises:
+        TypeError: 值类型错误。
+        ValueError: 值无效或原配置损坏。
+        OSError: 配置读写失败。
+        yaml.YAMLError: 序列化失败。
+    """
+    save_setting("opening_trigger", opening_trigger)
 
 
 def save_confidence_choice(confidence: float) -> None:

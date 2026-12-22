@@ -320,6 +320,7 @@ class SettingsDialog(QDialog):
     auto_layout_edit_requested = Signal(str)
     layout_status_changed = Signal(int)
     panel_arrangement_changed = Signal(int)
+    opening_trigger_changed = Signal(int)
 
     manual_inference_changed = Signal(int)
     diagnostics_changed = Signal(int)
@@ -629,9 +630,16 @@ class SettingsDialog(QDialog):
 
         self.combo_panel_arrangement = self._add_combo_row(
             basic_layout, "界面排列：", "PanelArrangementCombo",
-            ["上下排列", "左右排列（长条）"], self.panel_arrangement_changed.emit,
+            ["上下排列", "左右排列"], self.panel_arrangement_changed.emit,
             tooltip="仅调整剩余牌数与出牌记录的位置，保留当前牌局；与游戏检测布局独立",
         )
+
+        self.combo_opening_trigger = self._add_combo_row(
+            basic_layout, "开局触发：", "OpeningTriggerCombo",
+            ["仅底牌", "底牌与手牌"], self.opening_trigger_changed.emit,
+            tooltip="仅底牌：只通过检测到底牌开始记牌，开局前拼图保持高倍率两区；底牌与手牌：检测到底牌，或底牌漏检时通过手牌张数与出牌守恒自动开局",
+        )
+        self.set_current_opening_trigger(settings.OPENING_TRIGGER)
 
         from config.settings import _scan_model_dirs
         self.combo_model = self._add_combo_row(
@@ -645,7 +653,7 @@ class SettingsDialog(QDialog):
 
         self.combo_device = self._add_combo_row(
             basic_layout,
-            "设备选择：",
+            "YOLO 设备：",
             "DeviceCombo",
             ["CPU"] if settings.CPU_ONLY_BUILD else ["CPU", "GPU"],
             self._on_device_changed,
@@ -653,26 +661,26 @@ class SettingsDialog(QDialog):
 
         self.switch_always_on_top = self._add_switch_row(
             basic_layout,
-            "显示在最上层：",
+            "窗口置顶：",
             "AlwaysOnTopSwitch",
             self._on_always_on_top_changed,
         )
         self.switch_show_played_cards = self._add_switch_row(
             basic_layout,
-            "显示出牌：",
+            "显示出牌记录：",
             "ShowPlayedCardsSwitch",
             self._on_show_played_cards_changed,
         )
         self.switch_show_layout_status = self._add_switch_row(
             basic_layout,
-            "显示布局状态提示：",
+            "显示状态提示：",
             "ShowLayoutStatusSwitch",
             self.layout_status_changed.emit,
             tooltip="在标题栏耗时后显示简短布局提示，悬停查看详情；关闭后仍保留故障和恢复入口",
         )
         self.switch_show_timing = self._add_switch_row(
             basic_layout,
-            "显示耗时：",
+            "显示识别耗时：",
             "ShowTimingSwitch",
             self._on_show_timing_changed,
             tooltip="在标题栏显示 YOLO 推理耗时和整轮流程耗时",
@@ -688,13 +696,21 @@ class SettingsDialog(QDialog):
         """
         self._set_combo_current_safely(self.combo_panel_arrangement, int(arrangement == 'horizontal'))
 
+    def set_current_opening_trigger(self, opening_trigger: str) -> None:
+        """回显已保存的开局触发方式，避免刷新触发重复保存。
+
+        Args:
+            opening_trigger: bottom_only为仅底牌，bottom_or_hand为底牌与手牌。
+        """
+        self._set_combo_current_safely(self.combo_opening_trigger, int(opening_trigger == 'bottom_or_hand'))
+
     def _setup_advanced_settings(self) -> None:
         """在高级设置标签页中添加控件。"""
         advanced_layout = self._new_page_layout(self.tab2)
 
         self.combo_confidence = self._add_combo_row(
             advanced_layout,
-            "置信度阈值：",
+            "识别置信度：",
             "ConfidenceCombo",
             ["0.3", "0.4", "0.5", "0.6", "0.7", "0.8"],
             self._on_confidence_changed,
@@ -713,16 +729,16 @@ class SettingsDialog(QDialog):
 
         self.combo_reset_time = self._add_combo_row(
             advanced_layout,
-            "双区域无牌结束时长：",
+            "结束等待时长：",
             "ResetTimeCombo",
             ["1.0秒", "1.5秒", "2.0秒", "2.5秒", "3.0秒", "3.5秒", "4.0秒", "4.5秒", "5.0秒"],
             self._on_reset_time_changed,
-            tooltip="底牌区和本家手牌区同时持续无牌达到此时长且至少 max(3, 帧长度) 帧才结束；只有底牌区无牌而手牌仍有牌时继续记牌。结束后保留旧显示至下次底牌出现开局。截图失败和暂停不计入。",
+            tooltip="底牌区和本家手牌区同时持续无牌达到此时长且至少 max(3, 确认帧数) 帧才结束；只有底牌区无牌而手牌仍有牌时继续记牌。结束后保留旧显示至下次开局。截图失败和暂停不计入。",
         )
 
         self.combo_frame_length = self._add_combo_row(
             advanced_layout,
-            "帧长度：",
+            "确认帧数：",
             "FrameLengthCombo",
             ["1", "2", "3", "4", "5", "6"],
             self._on_frame_length_changed,
@@ -732,10 +748,10 @@ class SettingsDialog(QDialog):
 
         self.switch_show_current_screenshot = self._add_switch_row(
             advanced_layout,
-            "实时显示 YOLO 输入：",
+            "YOLO 实时预览：",
             "ShowCurrentScreenshotSwitch",
             self._on_show_current_screenshot_changed,
-            tooltip="显示本轮实际传给 YOLO 的原图或拼图；补查回退时显示最后使用的原图，不叠加原图牌区框。",
+            tooltip="显示本轮实际传给 YOLO 的原图或拼图",
         )
 
         self.switch_debug_mode = self._add_switch_row(
