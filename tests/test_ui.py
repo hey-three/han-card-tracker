@@ -217,13 +217,20 @@ class UITests(unittest.TestCase):
             self.assertEqual(selected_names, ["手动布局 A", "手动布局 C"])
 
     def test_donation_tab_order_and_image_fill_available_area(self) -> None:
-        """赞赏页排在关于前面，二维码随页面尺寸变化且保持比例。"""
+        """赞赏页排在关于前面，二维码按设备缩放倍率高清渲染且保持原图比例。"""
+        from PySide6.QtGui import QPixmap
+        from config.version import APP_VERSION_TAG
         dialog = SettingsDialog(self.window)
         self.addCleanup(dialog.close)
         self.assertEqual(
             [dialog.tab_widget.tabText(index) for index in range(dialog.tab_widget.count())],
             ["基本设置", "高级设置", "赞赏", "关于"],
         )
+        # 基本设置首行是开局触发
+        first_row = dialog.tab1.layout().itemAt(0).layout()
+        self.assertIsNotNone(first_row)
+        self.assertEqual(first_row.itemAt(0).widget().text(), "开局触发：")
+
         dialog.resize(800, 560)
         dialog.tab_widget.setCurrentWidget(dialog.tab4)
         dialog.show()
@@ -233,13 +240,32 @@ class UITests(unittest.TestCase):
         self.assertIsNotNone(image_label)
         pixmap = image_label.pixmap()
         self.assertIsNotNone(pixmap)
-        self.assertGreater(pixmap.width(), 360)
-        self.assertLessEqual(pixmap.width(), image_label.contentsRect().width())
-        self.assertLessEqual(pixmap.height(), image_label.contentsRect().height())
-        self.assertAlmostEqual(pixmap.width() / pixmap.height(), 4 / 3, delta=0.02)
+        source = QPixmap(str(Path(settings.RESOURCE_DIR) / "images" / "QR.png"))
+        expected_ratio = source.width() / source.height()
+        logical_size = pixmap.deviceIndependentSize()
+        self.assertGreater(logical_size.width(), 360)
+        self.assertLessEqual(logical_size.width(), image_label.contentsRect().width() + 1)
+        self.assertLessEqual(logical_size.height(), image_label.contentsRect().height() + 1)
+        self.assertAlmostEqual(pixmap.width() / pixmap.height(), expected_ratio, delta=0.02)
+        with patch.object(image_label, "devicePixelRatioF", return_value=2.0):
+            image_label._refresh_pixmap()
+            hidpi_pixmap = image_label._hidpi_pixmap
+            self.assertEqual(hidpi_pixmap.devicePixelRatio(), 2.0)
+            self.assertGreater(hidpi_pixmap.width(), pixmap.width())
+
         donation_text = {label.text() for label in dialog.tab4.findChildren(QLabel)}
         self.assertNotIn("感谢支持 Han 记牌器", donation_text)
         self.assertNotIn("如果这个项目对你有帮助，欢迎自愿赞赏支持。", donation_text)
+
+        # 关于页版本、文案与外链校验
+        version_label = dialog.findChild(QLabel, "AboutVersion")
+        desc_label = dialog.findChild(QLabel, "AboutDescription")
+        guide_label = dialog.findChild(QLabel, "AboutUsageGuideLink")
+        self.assertIn(APP_VERSION_TAG, version_label.text())
+        self.assertNotIn("作弊", desc_label.text())
+        self.assertNotIn("外挂", desc_label.text())
+        self.assertIn("反馈", desc_label.text())
+        self.assertTrue(guide_label.openExternalLinks())
 
     def test_performance_tooltip_distinguishes_model_and_pipeline(self) -> None:
         """设置按钮提供分阶段指标，不把子进程耗时误称物理显示延迟。"""

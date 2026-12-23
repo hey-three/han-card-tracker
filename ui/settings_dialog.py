@@ -262,7 +262,7 @@ class ResponsiveImageLabel(QLabel):
     """
 
     def __init__(self, pixmap: QPixmap, parent: QWidget | None = None) -> None:
-        """创建自适应图片标签。
+        """创建自适应图片标签，按屏幕缩放倍率以物理像素高清渲染。
 
         Args:
             pixmap: 原始图片；允许为空以供调用方显示加载错误。
@@ -277,12 +277,14 @@ class ResponsiveImageLabel(QLabel):
             raise TypeError("parent必须是QWidget或None")
         super().__init__(parent)
         self._source_pixmap = QPixmap(pixmap)
+        self._source_pixmap.setDevicePixelRatio(1.0)
+        self.setMinimumSize(1, 1)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self._refresh_pixmap()
 
     def resizeEvent(self, event: QResizeEvent) -> None:
-        """控件尺寸变化时等比例刷新图片尺寸。
+        """控件尺寸变化时按物理像素等比例刷新图片尺寸。
 
         Args:
             event: Qt传入的控件尺寸变化事件。
@@ -290,20 +292,67 @@ class ResponsiveImageLabel(QLabel):
         super().resizeEvent(event)
         self._refresh_pixmap()
 
+    def showEvent(self, event: QShowEvent) -> None:
+        """首次展示或切回标签页时按当前屏幕缩放倍率刷新高清图。
+
+        Args:
+            event: Qt传入的显示事件。
+        """
+        super().showEvent(event)
+        self._refresh_pixmap()
+
+    def changeEvent(self, event: QEvent) -> None:
+        """跨不同缩放倍率屏幕移动时同步刷新高清图。
+
+        Args:
+            event: Qt传入的状态变更事件。
+        """
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.DevicePixelRatioChange:
+            self._refresh_pixmap()
+
+    def paintEvent(self, event) -> None:
+        """直接使用原始高分辨率图片在目标区域高质量等比绘制，避免高DPI二次模糊。
+
+        Args:
+            event: Qt传入的绘制事件。
+        """
+        if self._source_pixmap.isNull():
+            super().paintEvent(event)
+            return
+        rect = self.contentsRect()
+        if rect.width() <= 0 or rect.height() <= 0:
+            return
+        fitted = self._source_pixmap.size().scaled(rect.size(), Qt.AspectRatioMode.KeepAspectRatio)
+        x = rect.x() + (rect.width() - fitted.width()) // 2
+        y = rect.y() + (rect.height() - fitted.height()) // 2
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
+        painter.drawPixmap(QRect(x, y, fitted.width(), fitted.height()), self._source_pixmap)
+        painter.end()
+
     def _refresh_pixmap(self) -> None:
-        """将原始图片按当前标签可用尺寸等比例缩放。"""
+        """同步逻辑尺寸缓存图并触发高清重绘。"""
         if self._source_pixmap.isNull():
             return
         target_size = self.contentsRect().size()
         if target_size.width() <= 0 or target_size.height() <= 0:
             return
-        self.setPixmap(
-            self._source_pixmap.scaled(
-                target_size,
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
+        dpr = max(1.0, float(self.devicePixelRatioF()))
+        physical_size = QSize(
+            max(1, round(target_size.width() * dpr)),
+            max(1, round(target_size.height() * dpr)),
         )
+        scaled = self._source_pixmap.scaled(
+            physical_size,
+            Qt.AspectRatioMode.KeepAspectRatio,
+            Qt.TransformationMode.SmoothTransformation,
+        )
+        scaled.setDevicePixelRatio(dpr)
+        self._hidpi_pixmap = scaled
+        self.setPixmap(scaled)
+        self.update()
 
 
 class SettingsDialog(QDialog):
@@ -626,13 +675,6 @@ class SettingsDialog(QDialog):
     def _setup_basic_settings(self) -> None:
         """在基本设置标签页中添加控件。"""
         basic_layout = self._new_page_layout(self.tab1)
-        self._build_layout_mode_settings(basic_layout)
-
-        self.combo_panel_arrangement = self._add_combo_row(
-            basic_layout, "界面排列：", "PanelArrangementCombo",
-            ["上下排列", "左右排列"], self.panel_arrangement_changed.emit,
-            tooltip="仅调整剩余牌数与出牌记录的位置，保留当前牌局；与游戏检测布局独立",
-        )
 
         self.combo_opening_trigger = self._add_combo_row(
             basic_layout, "开局触发：", "OpeningTriggerCombo",
@@ -640,6 +682,14 @@ class SettingsDialog(QDialog):
             tooltip="仅底牌：只通过检测到底牌开始记牌，开局前拼图保持高倍率两区；底牌与手牌：检测到底牌，或底牌漏检时通过手牌张数与出牌守恒自动开局",
         )
         self.set_current_opening_trigger(settings.OPENING_TRIGGER)
+
+        self._build_layout_mode_settings(basic_layout)
+
+        self.combo_panel_arrangement = self._add_combo_row(
+            basic_layout, "界面排列：", "PanelArrangementCombo",
+            ["上下排列", "左右排列"], self.panel_arrangement_changed.emit,
+            tooltip="仅调整剩余牌数与出牌记录的位置，保留当前牌局；与游戏检测布局独立",
+        )
 
         from config.settings import _scan_model_dirs
         self.combo_model = self._add_combo_row(
@@ -1206,57 +1256,86 @@ class SettingsDialog(QDialog):
                 self._set_combo_current_safely(self.combo_model, idx)
 
     def _setup_about_settings(self) -> None:
-        """展示使用指南、项目介绍、GitHub主页、联系邮箱和QQ群。"""
-        # 创建关于页面的布局
-        about_layout = QVBoxLayout(self.tab3)
-        about_layout.setContentsMargins(20, 20, 20, 20)
-        about_layout.setSpacing(15)
-
-        # 添加标题与当前版本
+        """展示应用版本、使用说明、项目简介、GitHub主页、联系邮箱和QQ交流群。"""
         from config.version import APP_VERSION_TAG
 
-        title_label = QLabel("关于 Han 记牌器")
-        title_label.setStyleSheet("font-size: 14px; font-weight: bold;")
-        about_layout.addWidget(title_label)
+        about_layout = QVBoxLayout(self.tab3)
+        about_layout.setContentsMargins(24, 22, 24, 20)
+        about_layout.setSpacing(14)
+
+        # 顶部标题与版本行
+        header_row = QHBoxLayout()
+        header_row.setSpacing(10)
+        title_label = QLabel("Han 记牌器")
+        title_label.setStyleSheet("font-size: 18px; font-weight: bold;")
+        header_row.addWidget(title_label)
 
         version_label = QLabel(f"当前版本：{APP_VERSION_TAG}")
         version_label.setObjectName("AboutVersion")
-        version_label.setStyleSheet("font-size: 12px;")
-        about_layout.addWidget(version_label)
+        version_label.setStyleSheet(
+            "font-size: 12px; padding: 2px 8px; border-radius: 4px; "
+            "border: 1px solid palette(mid); color: palette(window-text);"
+        )
+        header_row.addWidget(version_label)
+        header_row.addStretch(1)
+        about_layout.addLayout(header_row)
 
-        # 添加描述文字
+        divider = QFrame(self.tab3)
+        divider.setFrameShape(QFrame.Shape.HLine)
+        divider.setFrameShadow(QFrame.Shadow.Plain)
+        divider.setStyleSheet("color: palette(mid);")
+        about_layout.addWidget(divider)
+
+        # 项目简介与反馈欢迎语
         description_label = QLabel()
         description_label.setObjectName('AboutDescription')
         description_label.setTextFormat(Qt.TextFormat.PlainText)
-        description_label.setText("　　Han 记牌器是一款扑克牌斗地主的棋牌软件。基于 YOLO V11识别。通常不需要繁琐的配置。仅通过识别点数进行统计，不是作弊，也不是外挂，仅提供正常的娱乐使用。")
+        description_label.setText(
+            "　　Han 记牌器是一款面向 Windows 的斗地主桌面记牌软件，基于 YOLO11 识别牌面点数并自动统计，"
+            "通常无需繁琐配置，仅提供正常的娱乐与复盘辅助使用。\n"
+            "　　如果你在使用过程中遇到任何问题，或有功能建议与改进想法，欢迎随时向我们反馈，非常感谢你的支持与反馈！"
+        )
         description_label.setWordWrap(True)
-        description_label.setStyleSheet("font-size: 12px;")
+        description_label.setStyleSheet("font-size: 13px; line-height: 1.6;")
         about_layout.addWidget(description_label)
+
+        # 快捷入口与联系方式分组卡片
+        info_card = QFrame(self.tab3)
+        info_card.setObjectName("AboutInfoCard")
+        info_card.setStyleSheet(
+            "QFrame#AboutInfoCard { border: 1px solid palette(mid); border-radius: 6px; "
+            "background-color: palette(window); }"
+        )
+        card_layout = QVBoxLayout(info_card)
+        card_layout.setContentsMargins(16, 14, 16, 14)
+        card_layout.setSpacing(10)
 
         project_url = 'https://github.com/hey-three/han-card-tracker'
         guide_url = project_url+'/blob/main/docs/%E4%BD%BF%E7%94%A8%E8%AF%B4%E6%98%8E.md'
-        guide_label = QLabel(f'<a href="{guide_url}">使用说明（安装与操作指南）</a>')
+
+        guide_label = QLabel(f'使用说明：<a href="{guide_url}">安装与操作指南</a>')
         guide_label.setObjectName('AboutUsageGuideLink')
         guide_label.setToolTip(guide_url)
-        project_label = QLabel(f'<a href="{project_url}">GitHub 项目主页</a>')
+
+        project_label = QLabel(f'项目主页：<a href="{project_url}">GitHub 仓库</a>')
         project_label.setObjectName('AboutProjectLink')
         project_label.setToolTip(project_url)
+
         contact_label = QLabel('联系邮箱：<a href="mailto:3556988585@qq.com">3556988585@qq.com</a>')
         contact_label.setObjectName('AboutContactEmail')
-        qq_group_label = QLabel('QQ交流群：1140626900')
+
+        qq_group_label = QLabel('QQ 交流群：1140626900')
         qq_group_label.setObjectName('AboutQQGroup')
+
         for label in (guide_label, project_label, contact_label, qq_group_label):
             label.setTextFormat(Qt.TextFormat.RichText)
             label.setWordWrap(True)
             label.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
             label.setOpenExternalLinks(True)
-            label.setStyleSheet('font-size: 12px;')
-        about_layout.insertWidget(2, guide_label)
-        about_layout.addWidget(project_label)
-        about_layout.addWidget(contact_label)
-        about_layout.addWidget(qq_group_label)
+            label.setStyleSheet('font-size: 13px;')
+            card_layout.addWidget(label)
 
-        # 添加弹性空间
+        about_layout.addWidget(info_card)
         about_layout.addStretch()
 
     def _setup_donation_settings(self) -> None:
