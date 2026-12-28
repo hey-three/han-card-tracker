@@ -266,6 +266,10 @@ DETECT_INTERVAL_SEC = config.get('detect_interval_sec', 0.2)  # 检测间隔秒�
 LITTLE_JOKER_SHOWN = config.get('little_joker_shown', "🃟")
 BIG_JOKER_SHOWN = config.get('big_joker_shown', "🃏")
 
+# ==================== 高级设置选项常量 ====================
+CONFIDENCE_OPTIONS: tuple[float, ...] = (0.4, 0.45, 0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8)
+LAYOUT_REFERENCE_LIMIT_OPTIONS: tuple[int, ...] = (5, 6, 7, 8, 9, 10)
+
 # ==================== YOLO模型配置 ====================
 YOLO_CONFIDENCE_THRESHOLD = config.get('yolo_confidence_threshold', 0.6)  # YOLO 置信度阈值
 YOLO_IOU_THRESHOLD = config.get('yolo_iou_threshold', 0.45)
@@ -324,6 +328,11 @@ DEBUG_MODE = config.get('debug_mode', True)
 
 # 是否将当前窗口截图实时传回主界面预览
 SHOW_CURRENT_SCREENSHOT = config.get('show_current_screenshot', False)
+LAYOUT_REFERENCE_LIMIT = config.get('layout_reference_limit', 10)
+if type(LAYOUT_REFERENCE_LIMIT) is not int:
+    raise TypeError('layout_reference_limit 必须是 int')
+if not 5 <= LAYOUT_REFERENCE_LIMIT <= 10:
+    raise ValueError('layout_reference_limit 必须在 5 到 10 之间')
 FULL_DIAGNOSTICS = config.get('full_diagnostics', False)
 DIAGNOSTIC_DISK_GIB = config.get('diagnostic_disk_gib', 1.0)
 
@@ -398,6 +407,7 @@ _SETTING_FIELDS: dict[str, tuple[str, type]] = {
     "opening_trigger": ("OPENING_TRIGGER", str),
     "debug_mode": ("DEBUG_MODE", bool),
     "show_current_screenshot": ("SHOW_CURRENT_SCREENSHOT", bool),
+    "layout_reference_limit": ("LAYOUT_REFERENCE_LIMIT", int),
     "show_layout_status": ("SHOW_LAYOUT_STATUS", bool),
     "show_timing": ("SHOW_TIMING", bool),
     "packed_inference": ("PACKED_INFERENCE", bool),
@@ -434,6 +444,8 @@ def _validate_setting(key: str, value: object) -> None:
             raise ValueError('诊断磁盘额度必须在0.1至1024 GiB之间')
         if key == 'diagnostic_disk_gib' and abs(value*100-round(value*100)) > 1e-6:
             raise ValueError('诊断磁盘额度最多保留两位小数')
+        if key == 'layout_reference_limit' and not 5 <= value <= 10:
+            raise ValueError('布局参考图保留张数必须在 5 到 10 之间')
     if isinstance(value, str) and not value.strip():
         raise ValueError(f"{key} 不能为空")
     if key == "device_choice" and value not in ("cpu", "cuda"):
@@ -643,36 +655,6 @@ def save_opening_trigger(opening_trigger: str) -> None:
     save_setting("opening_trigger", opening_trigger)
 
 
-def save_confidence_choice(confidence: float) -> None:
-    """保存 yolo_confidence_threshold，成功后同步内存。
-
-    Args:
-        confidence: 新设置值。
-
-    Raises:
-        TypeError: 值类型错误。
-        ValueError: 值无效或原配置损坏。
-        OSError: 配置读写失败。
-        yaml.YAMLError: 序列化失败。
-    """
-    save_setting("yolo_confidence_threshold", confidence)
-
-
-def save_reset_time(reset_time: float) -> None:
-    """保存 reset_time，成功后同步内存。
-
-    Args:
-        reset_time: 新设置值。
-
-    Raises:
-        TypeError: 值类型错误。
-        ValueError: 值无效或原配置损坏。
-        OSError: 配置读写失败。
-        yaml.YAMLError: 序列化失败。
-    """
-    save_setting("reset_time", reset_time)
-
-
 def save_frame_length(frame_length: int) -> None:
     """保存 frame_length，成功后同步内存。
 
@@ -686,83 +668,6 @@ def save_frame_length(frame_length: int) -> None:
         yaml.YAMLError: 序列化失败。
     """
     save_setting("frame_length", frame_length)
-
-
-def save_detect_interval(detect_interval: float) -> None:
-    """保存 detect_interval_sec，成功后同步内存。
-
-    Args:
-        detect_interval: 新设置值。
-
-    Raises:
-        TypeError: 值类型错误。
-        ValueError: 值无效或原配置损坏。
-        OSError: 配置读写失败。
-        yaml.YAMLError: 序列化失败。
-    """
-    save_setting("detect_interval_sec", detect_interval)
-
-
-def save_always_on_top(always_on_top: bool) -> None:
-    """保存 always_on_top，成功后同步内存。
-
-    Args:
-        always_on_top: 新设置值。
-
-    Raises:
-        TypeError: 值类型错误。
-        ValueError: 值无效或原配置损坏。
-        OSError: 配置读写失败。
-        yaml.YAMLError: 序列化失败。
-    """
-    save_setting("always_on_top", always_on_top)
-
-
-def save_show_played_cards(show_played_cards: bool) -> None:
-    """保存 show_played_cards，成功后同步内存。
-
-    Args:
-        show_played_cards: 新设置值。
-
-    Raises:
-        TypeError: 值类型错误。
-        ValueError: 值无效或原配置损坏。
-        OSError: 配置读写失败。
-        yaml.YAMLError: 序列化失败。
-    """
-    save_setting("show_played_cards", show_played_cards)
-
-
-def save_debug_mode(debug_mode: bool) -> None:
-    """保存 debug_mode，成功后同步内存。
-
-    Args:
-        debug_mode: 新设置值。
-
-    Raises:
-        TypeError: 值类型错误。
-        ValueError: 值无效或原配置损坏。
-        OSError: 配置读写失败。
-        yaml.YAMLError: 序列化失败。
-    """
-    save_setting("debug_mode", debug_mode)
-
-
-
-
-def save_show_timing_choice(show_timing: bool) -> None:
-    """保存 show_timing，成功后同步内存。
-
-    Args:
-        show_timing: 新设置值。
-
-    Raises:
-        TypeError: 值类型错误。
-        ValueError: 值无效或原配置损坏。
-        OSError: 配置读写失败。
-        yaml.YAMLError: 序列化失败。
-    """
-    save_setting("show_timing", show_timing)
 
 
 def preferred_layout(mode: str) -> str | None:

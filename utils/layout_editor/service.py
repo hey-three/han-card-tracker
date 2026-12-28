@@ -25,10 +25,6 @@ def capture_window_by_title(window_title: str):
     return cap.capture_window()
 
 
-def get_layout_names() -> List[str]:
-    return list(settings.WINDOW_LAYOUTS.keys())
-
-
 def get_layout_config(layout_name: str):
     layout = settings.WINDOW_LAYOUTS.get(layout_name)
     if not layout:

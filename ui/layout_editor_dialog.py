@@ -5,7 +5,7 @@ from typing import Dict, Optional, Tuple
 
 from PIL.ImageQt import ImageQt
 from PySide6.QtCore import QEvent, QObject, QPoint, QSize, QTimer, Qt, Signal
-from PySide6.QtGui import QCloseEvent, QMouseEvent, QPainter, QPen, QPixmap
+from PySide6.QtGui import QCloseEvent, QKeyEvent, QMouseEvent, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
     QWidget,
@@ -33,7 +33,11 @@ from utils.layout_editor.service import (
     save_layout,
 )
 from utils.layout_editor.validator import validate_normalized_layout
-from utils.layout_editor.reference_store import load_reference_image, save_reference_image
+from utils.layout_editor.reference_store import (
+    append_reference_image,
+    load_reference_images,
+    save_reference_images,
+)
 
 REGION_NAME_CN = {
     "player_hand": "玩家手牌",
@@ -273,6 +277,9 @@ class LayoutEditorDialog(QDialog):
         self._dirty = False
         self._saving = False
         self._captured_image: Image.Image | None = None
+        self._reference_images: list[Image.Image] = []
+        self._reference_index = -1
+        self._draft_normalized: dict[str, tuple[float, float, float, float]] = {}
         self._lowered_windows: list[QWidget] = []
         self._window_restore_states: list[tuple[QWidget, QPoint, QSize]] = []
         self._windows_pushed_back = False
@@ -286,7 +293,7 @@ class LayoutEditorDialog(QDialog):
         root = QVBoxLayout(self)
         root.setContentsMargins(18, 18, 18, 18)
         root.setSpacing(14)
-        instruction = QLabel('编辑已有布局会载入上次截图与已保存的五区。重新截图会替换参考图，并保留同一窗口的框选。')
+        instruction = QLabel('编辑已有布局会载入已保存的参考图与五区。同一窗口多次截图会保留最新多张，可左右切换核对框选区域。')
         instruction.setObjectName('LayoutEditorHint')
         instruction.setWordWrap(True)
         root.addWidget(instruction)
@@ -315,13 +322,34 @@ class LayoutEditorDialog(QDialog):
         content = QHBoxLayout()
         root.addLayout(content, 1)
 
+        canvas_column = QVBoxLayout()
+        canvas_column.setSpacing(8)
         self.canvas = RectCanvas()
         self.canvas_scroll = QScrollArea()
         self.canvas_scroll.setWidgetResizable(False)
         self.canvas_scroll.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.canvas_scroll.setWidget(self.canvas)
         self.canvas_scroll.viewport().installEventFilter(self)
-        content.addWidget(self.canvas_scroll, 3)
+        canvas_column.addWidget(self.canvas_scroll, 1)
+
+        nav_row = QHBoxLayout()
+        nav_row.setSpacing(10)
+        nav_row.addStretch()
+        self.btn_prev_reference = QPushButton("◀ 上一张")
+        self.btn_prev_reference.setObjectName("BtnPrevReference")
+        self.btn_prev_reference.setToolTip("切换到上一张参考截图（保留当前框选，支持 ← 键）")
+        self.lbl_reference_counter = QLabel("参考图 0 / 0")
+        self.lbl_reference_counter.setObjectName("LblReferenceCounter")
+        self.lbl_reference_counter.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.btn_next_reference = QPushButton("下一张 ▶")
+        self.btn_next_reference.setObjectName("BtnNextReference")
+        self.btn_next_reference.setToolTip("切换到下一张参考截图（保留当前框选，支持 → 键）")
+        nav_row.addWidget(self.btn_prev_reference)
+        nav_row.addWidget(self.lbl_reference_counter)
+        nav_row.addWidget(self.btn_next_reference)
+        nav_row.addStretch()
+        canvas_column.addLayout(nav_row)
+        content.addLayout(canvas_column, 3)
 
         right_panel = QVBoxLayout()
         content.addLayout(right_panel, 1)
@@ -370,6 +398,8 @@ class LayoutEditorDialog(QDialog):
 
         self.btn_refresh_titles.clicked.connect(self._reload_window_titles)
         self.btn_capture.clicked.connect(self._capture_window)
+        self.btn_prev_reference.clicked.connect(lambda: self._switch_reference_image(-1))
+        self.btn_next_reference.clicked.connect(lambda: self._switch_reference_image(1))
         self.combo_region.currentIndexChanged.connect(self._on_region_changed)
         self.canvas.rect_changed.connect(self._on_canvas_rect_changed)
         self.btn_clear_region.clicked.connect(self._clear_current_region)
@@ -417,9 +447,9 @@ class LayoutEditorDialog(QDialog):
                     self.combo_window_title.addItem(title)
                 self.combo_window_title.setCurrentText(title)
                 try:
-                    image = load_reference_image(layout_name, title)
-                    if image is not None:
-                        self._show_reference_image(image, title, cfg[1] if isinstance(cfg[1], dict) else {})
+                    images = load_reference_images(layout_name, title)
+                    if images:
+                        self._set_reference_images(images, title, cfg[1] if isinstance(cfg[1], dict) else {})
                 except (OSError, ValueError) as exc:
                     self._reference_warning = f'参考图无法读取，请重新截图：{exc}'
 
@@ -603,6 +633,23 @@ class LayoutEditorDialog(QDialog):
         self._restore_app_windows_after_capture()
         super().closeEvent(event)
 
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        """在非名称输入焦点时支持左右方向键切换参考图。
+
+        Args:
+            event: Qt 键盘事件。
+        """
+        if not self.edit_layout_name.hasFocus():
+            if event.key() == Qt.Key.Key_Left and self.btn_prev_reference.isEnabled():
+                self._switch_reference_image(-1)
+                event.accept()
+                return
+            if event.key() == Qt.Key.Key_Right and self.btn_next_reference.isEnabled():
+                self._switch_reference_image(1)
+                event.accept()
+                return
+        super().keyPressEvent(event)
+
     def _capture_window(self) -> None:
         """截图并在失败时恢复所有窗口，防止事件处理期间重复进入。"""
         if self._capturing:
@@ -630,42 +677,79 @@ class LayoutEditorDialog(QDialog):
             QMessageBox.warning(self, "提示", "截图失败，请确认窗口可见且标题正确")
             return
 
-        # 同一窗口重截图保留草稿，尺寸变化时按归一化比例映射。
-        normalized: dict[str, tuple[float, float, float, float]] = {}
+        limit = max(1, int(settings.LAYOUT_REFERENCE_LIMIT))
+        # 同一窗口重截图追加参考图并保留草稿框选；换窗口清空旧窗口截图与框选。
         if self._captured_image is not None and self._captured_window_title == window_title:
-            old_w, old_h = self.canvas.image_size
-            normalized = {key: normalize_rect(rect, old_w, old_h) for key, rect in self.canvas.get_rects().items()}
-        elif self._captured_image is None:
-            cfg = get_layout_config(self._editing_layout_name or '')
-            if cfg and cfg[0] == window_title and isinstance(cfg[1], dict):
-                normalized = dict(cfg[1])
-        self._show_reference_image(image, window_title, normalized)
-        # 已有布局的同一目标立即记住新截图；新名称在成功保存布局后建立关联。
+            self._sync_draft_from_canvas()
+            images = [*self._reference_images, image][-limit:]
+            normalized = dict(self._draft_normalized)
+        else:
+            normalized = {}
+            if self._captured_image is None:
+                cfg = get_layout_config(self._editing_layout_name or '')
+                if cfg and cfg[0] == window_title and isinstance(cfg[1], dict):
+                    normalized = dict(cfg[1])
+            images = [image]
+        self._set_reference_images(images, window_title, normalized)
+        # 已有布局的同一目标立即追加记住新截图；新名称在成功保存布局后建立关联。
         cfg = get_layout_config(self._editing_layout_name or '')
         if self._editing_layout_name and cfg and cfg[0] == window_title:
-            self._persist_reference_image(self._editing_layout_name)
+            self._persist_appended_reference(self._editing_layout_name, image)
         self._sync_region_labels()
 
-    def _show_reference_image(self, image: Image.Image, window_title: str,
-                              normalized: dict[str, tuple[float, float, float, float]]) -> None:
-        """在现有编辑器内显示参考图并恢复原图坐标框，不改变外窗尺寸或位置。
+    def _sync_draft_from_canvas(self) -> None:
+        """将当前画布上的有效框选同步回归一化草稿，避免切换参考图时丢失修改。"""
+        width, height = self.canvas.image_size
+        if width <= 0 or height <= 0:
+            return
+        rects = self.canvas.get_rects()
+        self._draft_normalized = {
+            key: normalize_rect(rect, width, height)
+            for key, rect in rects.items()
+            if key in REGION_KEYS
+        }
+
+    def _set_reference_images(
+        self,
+        images: list[Image.Image],
+        window_title: str,
+        normalized: dict[str, tuple[float, float, float, float]],
+    ) -> None:
+        """载入参考图序列并默认展示最新一张，同时按归一化坐标恢复五区框选。
 
         Args:
-            image: 新截图或从本机缓存载入的原始图。
-            window_title: 与图像绑定的目标窗口。
-            normalized: 已保存区域或同窗重截图前的草稿区域。
+            images: 按拍摄先后排序的非空原始图列表。
+            window_title: 与图像绑定的目标窗口标题。
+            normalized: 已保存区域或同窗重截图前的归一化草稿区域。
         """
-        self._captured_image = image
+        self._reference_images = list(images)
+        self._reference_index = len(self._reference_images) - 1
         self._captured_window_title = window_title
         self._reference_warning = ''
+        self._draft_normalized = {
+            key: tuple(float(v) for v in normalized[key])
+            for key in REGION_KEYS
+            if key in normalized and isinstance(normalized[key], (tuple, list)) and len(normalized[key]) == 4
+        }
+        self._display_current_reference()
+
+    def _display_current_reference(self) -> None:
+        """将当前索引指向的参考图渲染到画布，并叠加保留的框选区域。"""
+        if not 0 <= self._reference_index < len(self._reference_images):
+            self._captured_image = None
+            self.canvas.clear_rects()
+            self._sync_region_labels()
+            return
+        image = self._reference_images[self._reference_index]
+        self._captured_image = image
         self.canvas.clear_rects()
         self.canvas.set_pixmap_from_pil(image, self.canvas_scroll.viewport().size())
         width, height = image.size
         restored: dict[str, tuple[int, int, int, int]] = {}
         for key in REGION_KEYS:
-            if key in normalized:
+            if key in self._draft_normalized:
                 try:
-                    restored[key] = denormalize_rect(normalized[key], width, height)
+                    restored[key] = denormalize_rect(self._draft_normalized[key], width, height)
                 except (TypeError, ValueError):
                     # 损坏的旧区域留作未框选，允许用户重新修正，不能阻塞编辑器。
                     continue
@@ -673,16 +757,46 @@ class LayoutEditorDialog(QDialog):
         self._fit_timer.start(0)
         self._sync_region_labels()
 
-    def _persist_reference_image(self, layout_name: str) -> None:
-        """缓存最新参考图，失败只提示原因，保留可继续编辑的当前图片和草稿。
+    def _switch_reference_image(self, delta: int) -> None:
+        """左右切换当前显示的参考截图，保持已有框选区域不变。
+
+        Args:
+            delta: 索引偏移量，-1 为上一张，+1 为下一张。
+        """
+        if not self._reference_images:
+            return
+        target_index = self._reference_index + delta
+        if not 0 <= target_index < len(self._reference_images):
+            return
+        self._sync_draft_from_canvas()
+        self._reference_index = target_index
+        self._display_current_reference()
+
+    def _persist_appended_reference(self, layout_name: str, image: Image.Image) -> None:
+        """即时追加缓存单张新参考图，失败只提示原因，保留当前图片和草稿。
+
+        Args:
+            layout_name: 参考图归属的布局名称。
+            image: 刚截取的新图。
+        """
+        if not self._captured_window_title:
+            return
+        try:
+            append_reference_image(layout_name, self._captured_window_title, image)
+            self._reference_warning = ''
+        except (OSError, ValueError) as exc:
+            self._reference_warning = f'参考图缓存失败，下次可能需要重新截图：{exc}'
+
+    def _persist_reference_images(self, layout_name: str) -> None:
+        """保存当前编辑会话中的全部参考图，失败只提示原因，保留可继续编辑的草稿。
 
         Args:
             layout_name: 参考图归属的布局名称。
         """
-        if self._captured_image is None or not self._captured_window_title:
+        if not self._reference_images or not self._captured_window_title:
             return
         try:
-            save_reference_image(layout_name, self._captured_window_title, self._captured_image)
+            save_reference_images(layout_name, self._captured_window_title, self._reference_images)
             self._reference_warning = ''
         except (OSError, ValueError) as exc:
             self._reference_warning = f'参考图缓存失败，下次可能需要重新截图：{exc}'
@@ -701,12 +815,13 @@ class LayoutEditorDialog(QDialog):
         self._sync_region_labels()
 
     def _on_canvas_rect_changed(self, _key: str) -> None:
-        """框选改变后更新完成度。
+        """框选改变后同步归一化草稿并更新完成度。
 
         Args:
             _key: 改变的牌区键名。
         """
         self._dirty = True
+        self._sync_draft_from_canvas()
         self._sync_region_labels()
 
     def _clear_current_region(self) -> None:
@@ -716,17 +831,23 @@ class LayoutEditorDialog(QDialog):
         if key in rects:
             self._dirty = True
             del rects[key]
+            self._draft_normalized.pop(key, None)
             self.canvas.set_rects(rects)
         self._sync_region_labels()
 
     def _sync_region_labels(self) -> None:
-        """同步区域完成度、操作可用性及截图目标一致性。"""
+        """同步区域完成度、多图切换按钮、操作可用性及截图目标一致性。"""
         rects = self.canvas.get_rects()
         self.lbl_progress.setText(f'已框选 {len(rects)} / {len(REGION_KEYS)}')
         for index, region in enumerate(REGION_KEYS):
             self.combo_region.setItemText(index, ('✓ ' if region in rects else '○ ')+REGION_NAME_CN[region])
         captured = self._captured_image is not None
         matches = captured and self.combo_window_title.currentText().strip() == self._captured_window_title
+        total_refs = len(self._reference_images)
+        current_no = self._reference_index + 1 if total_refs > 0 and 0 <= self._reference_index < total_refs else 0
+        self.lbl_reference_counter.setText(f'参考图 {current_no} / {total_refs}')
+        self.btn_prev_reference.setEnabled(bool(matches) and self._reference_index > 0)
+        self.btn_next_reference.setEnabled(bool(matches) and 0 <= self._reference_index < total_refs - 1)
         complete = matches and all(region in rects for region in REGION_KEYS)
         self.btn_save.setEnabled(bool(complete) and not self._saving)
         self.btn_clear_region.setEnabled(bool(matches))
@@ -815,7 +936,7 @@ class LayoutEditorDialog(QDialog):
             self._sync_region_labels()
         self.saved_layout_name = layout_name
         self.saved_set_current = self.chk_set_current.isChecked()
-        self._persist_reference_image(layout_name)
+        self._persist_reference_images(layout_name)
         if self._reference_warning:
             QMessageBox.warning(self, '布局已保存', self._reference_warning)
         self._dirty = False

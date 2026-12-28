@@ -110,13 +110,27 @@ class UITests(unittest.TestCase):
         self.assertEqual(self.window.layout_name, name)
 
     def test_edit_button_opens_the_requested_item_instead_of_the_current_layout(self) -> None:
-        """编辑图标明确指定布局，不使用主窗口当前选中的名称替代。"""
-        dialog = SettingsDialog(self.window)
+        """编辑图标明确指定布局，打开编辑器时临时隐藏设置窗口，关闭后恢复显示。"""
+        dialog = SettingsDialog(None)
         self.addCleanup(dialog.close)
-        with patch('ui.main_window.LayoutEditorDialog') as editor:
-            editor.return_value.exec.return_value = 0
+        self.window._settings_dialog = dialog
+        dialog.show()
+        finished_callbacks: list[object] = []
+
+        with patch('ui.main_window.LayoutEditorDialog') as editor_cls:
+            editor = editor_cls.return_value
+            editor.DialogCode.Accepted = 1
+            editor.saved_layout_name = None
+            editor.saved_set_current = False
+            editor.finished.connect.side_effect = finished_callbacks.append
             self.window.on_layout_editor_clicked(dialog, '要编辑的另一项')
-            self.assertEqual(editor.call_args.kwargs['initial_layout_name'], '要编辑的另一项')
+            self.assertEqual(editor_cls.call_args.kwargs['initial_layout_name'], '要编辑的另一项')
+            self.assertTrue(dialog.isHidden())
+            editor.show.assert_called_once()
+            self.assertEqual(len(finished_callbacks), 1)
+            finished_callbacks[0](0)
+            self.assertFalse(dialog.isHidden())
+        self.window._settings_dialog = None
 
     def test_panel_arrangement_reuses_history_and_does_not_reset_recognition(self) -> None:
         """上下与左右切换保留牌数、历史及控件，不触发后台配置或牌局重置。"""
@@ -311,15 +325,19 @@ class UITests(unittest.TestCase):
         dialog.close()
 
     def test_pending_topmost_selection_survives_other_setting_ack(self) -> None:
-        """其他设置回执不覆盖尚未在关闭窗口时应用的置顶选择。"""
-        dialog = SettingsDialog(self.window)
+        """非模态设置下修改置顶立即保存，其他设置刷新保留新值且设置开着时不强行顶起主窗口。"""
+        dialog = SettingsDialog(None, on_always_on_top_change_callback=self.window.on_always_on_top_changed)
+        self.addCleanup(dialog.close)
         self.window._settings_dialog = dialog
-        dialog.set_current_always_on_top(not settings.ALWAYS_ON_TOP)
-        expected = dialog.switch_always_on_top.isChecked()
+        self.window._is_settings_open = True
+        target = not settings.ALWAYS_ON_TOP
+        dialog.set_current_always_on_top(settings.ALWAYS_ON_TOP)
+        dialog.switch_always_on_top.setChecked(target)
         self.window._refresh_open_settings()
-        self.assertEqual(dialog.switch_always_on_top.isChecked(), expected)
+        self.assertEqual(dialog.switch_always_on_top.isChecked(), target)
+        self.assertEqual(settings.ALWAYS_ON_TOP, target)
         self.window._settings_dialog = None
-        dialog.close()
+        self.window._is_settings_open = False
 
     def test_start_failure_during_constructor_has_recovery_controls(self) -> None:
         """构造时同步启动失败也能显示恢复按钮。"""
@@ -370,11 +388,13 @@ class UITests(unittest.TestCase):
         ) as editor, patch.object(self.window.worker, "switch_layout", return_value=51) as switch, patch.object(
             settings, "save_window_layout",
         ) as save:
-            editor.return_value.exec.return_value = 1
             editor.return_value.DialogCode.Accepted = 1
             editor.return_value.layout_name = '我的自动布局'
             editor.return_value.window_title = 'Game'
+            callbacks: list[object] = []
+            editor.return_value.finished.connect.side_effect = callbacks.append
             self.window.on_auto_layout_clicked(dialog)
+            callbacks[0](1)
             save.assert_not_called()
             switch.assert_called_once_with("我的自动布局", {"window_title": "Game", "layout": {}, "mode": "auto"})
             self.window.worker.command_completed.emit(51, "switch_layout", True, "")
@@ -389,9 +409,11 @@ class UITests(unittest.TestCase):
         ) as editor, patch.object(self.window.worker, "switch_layout") as switch, patch.object(
             settings, "save_window_layout",
         ) as save:
-            editor.return_value.exec.return_value = 0
             editor.return_value.DialogCode.Accepted = 1
+            callbacks: list[object] = []
+            editor.return_value.finished.connect.side_effect = callbacks.append
             self.window.on_auto_layout_clicked(dialog)
+            callbacks[0](0)
             switch.assert_not_called()
             save.assert_not_called()
         dialog.close()
@@ -406,11 +428,13 @@ class UITests(unittest.TestCase):
         with patch('ui.main_window.list_visible_window_titles', return_value=['Game']), \
                 patch('ui.main_window.AutoLayoutDialog') as editor, \
                 patch.object(self.window.worker, 'switch_layout', return_value=71):
-            editor.return_value.exec.return_value = 1
             editor.return_value.DialogCode.Accepted = 1
             editor.return_value.layout_name = '可复用自动布局'
             editor.return_value.window_title = 'Game'
+            callbacks: list[object] = []
+            editor.return_value.finished.connect.side_effect = callbacks.append
             self.window.on_auto_layout_clicked(dialog)
+            callbacks[0](1)
             self.assertNotIn('可复用自动布局', settings.WINDOW_LAYOUTS)
             self.window.worker.command_completed.emit(71, 'switch_layout', True, '')
         saved = read_config(settings.CONFIG_PATH)
@@ -437,11 +461,13 @@ class UITests(unittest.TestCase):
                 patch('ui.main_window.AutoLayoutDialog') as editor, \
                 patch.object(self.window.worker, 'switch_layout', return_value=73), \
                 patch.object(settings, 'save_window_layout') as save:
-            editor.return_value.exec.return_value = 1
             editor.return_value.DialogCode.Accepted = 1
             editor.return_value.layout_name = '未成功的自动布局'
             editor.return_value.window_title = 'Game'
+            callbacks: list[object] = []
+            editor.return_value.finished.connect.side_effect = callbacks.append
             self.window.on_auto_layout_clicked(dialog)
+            callbacks[0](1)
             self.window.worker.command_completed.emit(73, 'switch_layout', False, '拒绝')
             save.assert_not_called()
         self.assertEqual(self.window.layout_name, old_name)
@@ -567,7 +593,7 @@ class UITests(unittest.TestCase):
             self.window._settings_dialog = None
 
     def test_settings_keeps_detection_running_and_preserves_manual_pause(self) -> None:
-        """设置嵌套事件循环继续检测，关闭不打断连续帧，手动暂停仍有效。"""
+        """非模态设置打开期间继续检测，关闭不打断连续帧，手动暂停仍有效。"""
         for paused in (False, True):
             with self.subTest(paused=paused):
                 self.window.worker.state = 'ready'
@@ -576,23 +602,16 @@ class UITests(unittest.TestCase):
                 self.window.timer.stop()
                 self.window._start_timer_if_allowed()
 
-                def fake_exec(dialog: SettingsDialog) -> int:
-                    """在设置打开期间检查真实定时器与检测请求入口。
-
-                    Args:
-                        dialog: 当前设置窗口。
-                    Returns:
-                        模拟取消关闭的返回码。
-                    """
-                    self.assertEqual(self.window.timer.isActive(), not paused)
-                    self.window.request_one_update()
-                    dialog.deleteLater()
-                    return 0
-
-                with patch.object(SettingsDialog, 'exec', new=fake_exec), \
-                        patch.object(self.window.worker, 'request_detect', return_value=True) as detect, \
+                with patch.object(self.window.worker, 'request_detect', return_value=True) as detect, \
                         patch.object(self.window, '_touch_no_target_time') as touch:
                     self.window._open_settings()
+                    dialog = self.window._settings_dialog
+                    assert dialog is not None
+                    self.assertFalse(dialog.isModal())
+                    self.assertEqual(self.window.timer.isActive(), not paused)
+                    self.window.request_one_update()
+                    dialog.close()
+                    self.app.processEvents()
                     self.assertEqual(detect.call_count, int(not paused))
                     touch.assert_not_called()
                 self.assertEqual(self.window.is_paused, paused)
@@ -650,6 +669,62 @@ class UITests(unittest.TestCase):
             recorded = build_release.prepare_inputs(staging)
             self.assertTrue(all(not str(item['file']).endswith('.onnx') for item in recorded))
             self.assertEqual(list((staging / 'yolo/weights').rglob('*.onnx')), [])
+
+
+    def test_layout_mode_details_keeps_full_height_on_compact_screen(self) -> None:
+        """布局方式下的选择布局与检测方式保持固定垂直策略，不被较矮屏幕压缩变扁。"""
+        dialog = SettingsDialog(self.window)
+        self.addCleanup(dialog.close)
+        dialog.set_current_layout_mode('manual', '')
+        dialog.show()
+        self.app.processEvents()
+        self.assertGreaterEqual(dialog.height(), dialog.minimumSizeHint().height())
+        self.assertGreaterEqual(dialog.layout_mode_stack.height(), dialog.layout_mode_stack.sizeHint().height())
+        self.assertGreaterEqual(dialog.combo_layout.height(), dialog.combo_layout.sizeHint().height())
+        self.assertGreaterEqual(
+            dialog.combo_manual_inference.height(),
+            dialog.combo_manual_inference.sizeHint().height(),
+        )
+
+    def test_advanced_confidence_steps_and_reference_limit_setting(self) -> None:
+        """置信度为0.4到0.8步长0.05且无0.3；参考图张数在实时预览下方并支持5到10张持久化。"""
+        from config.store import read_config
+        dialog = SettingsDialog(None)
+        self.addCleanup(dialog.close)
+        conf_items = [dialog.combo_confidence.itemText(i) for i in range(dialog.combo_confidence.count())]
+        self.assertEqual(conf_items, ['0.4', '0.45', '0.5', '0.55', '0.6', '0.65', '0.7', '0.75', '0.8'])
+        dialog.set_current_confidence(0.3)
+        self.assertEqual(dialog.combo_confidence.currentText(), '0.4')
+        dialog.set_current_confidence(0.65)
+        self.assertEqual(dialog.combo_confidence.currentText(), '0.65')
+
+        ref_items = [
+            dialog.combo_layout_reference_limit.itemText(i)
+            for i in range(dialog.combo_layout_reference_limit.count())
+        ]
+        self.assertEqual(ref_items, ['5张', '6张', '7张', '8张', '9张', '10张'])
+
+        adv_layout = dialog.tab2.layout()
+        assert adv_layout is not None
+        preview_row = ref_row = debug_row = -1
+        for idx in range(adv_layout.count()):
+            sub = adv_layout.itemAt(idx).layout()
+            if sub is None:
+                continue
+            widgets = [sub.itemAt(j).widget() for j in range(sub.count())]
+            if dialog.switch_show_current_screenshot in widgets:
+                preview_row = idx
+            if dialog.combo_layout_reference_limit in widgets:
+                ref_row = idx
+            if dialog.switch_debug_mode in widgets:
+                debug_row = idx
+        self.assertGreaterEqual(preview_row, 0)
+        self.assertEqual(ref_row, preview_row + 1)
+        self.assertEqual(debug_row, ref_row + 1)
+
+        self.window.on_layout_reference_limit_changed(2)
+        self.assertEqual(settings.LAYOUT_REFERENCE_LIMIT, 7)
+        self.assertEqual(read_config(settings.CONFIG_PATH)['layout_reference_limit'], 7)
 
 
 if __name__ == "__main__":

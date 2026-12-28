@@ -13,7 +13,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 from PIL import Image
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QApplication, QLabel, QStatusBar
+from PySide6.QtWidgets import QApplication, QLabel, QMessageBox, QStatusBar
 from PySide6.QtGui import QGuiApplication, QStatusTipEvent
 from PySide6.QtTest import QTest
 from shiboken6 import delete
@@ -503,6 +503,57 @@ class WindowBehaviorTests(unittest.TestCase):
             self.settle_events()
             self.assertEqual(self.window.size(), before)
             self.assertTrue(self.window.isVisible())
+
+    def test_settings_dialog_temporarily_unpins_main_window_and_restores_on_close(self) -> None:
+        """非模态打开设置期间主窗口与设置窗口均不置顶，关闭设置后恢复主窗口置顶。"""
+        with patch.object(settings, "ALWAYS_ON_TOP", True):
+            self.window._apply_always_on_top_state(True)
+            self.settle_events()
+            self.assertTrue(bool(self.window.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
+
+            self.window._open_settings()
+            self.settle_events()
+            dialog = self.window._settings_dialog
+            self.assertIsNotNone(dialog)
+            assert dialog is not None
+            self.assertFalse(dialog.isModal())
+            self.assertIsNone(dialog.parent())
+            self.assertFalse(bool(self.window.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
+            self.assertFalse(bool(dialog.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
+
+            dialog.close()
+            self.settle_events()
+            self.assertIsNone(self.window._settings_dialog)
+            self.assertTrue(bool(self.window.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
+
+    def test_closing_main_window_closes_settings_and_guards_dirty_layout_editor(self) -> None:
+        """仅开着设置时关闭主窗口一起退出；编辑器有未保存草稿时先拦截确认。"""
+        self.window._open_settings()
+        self.settle_events()
+        dialog = self.window._settings_dialog
+        assert dialog is not None
+
+        with patch("ui.layout_editor_dialog.list_visible_window_titles", return_value=["Game"]):
+            self.window.on_layout_editor_clicked(dialog)
+        self.settle_events()
+        editor = self.window._active_layout_editor
+        assert editor is not None
+        self.assertTrue(dialog.isHidden())
+
+        # 有未保存修改且用户点“否”取消放弃 -> 拦截主窗口关闭
+        editor._dirty = True
+        with patch("ui.layout_editor_dialog.QMessageBox.question", return_value=QMessageBox.StandardButton.No):
+            self.assertFalse(self.window.close())
+        self.assertFalse(self.window._closing)
+        self.assertTrue(editor.isVisible())
+
+        # 用户选择放弃修改 -> 编辑器、设置窗口与主窗口一并关闭
+        with patch("ui.layout_editor_dialog.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes):
+            self.assertTrue(self.window.close())
+        self.settle_events()
+        self.assertTrue(self.window._closing)
+        self.assertIsNone(self.window._active_layout_editor)
+        self.assertIsNone(self.window._settings_dialog)
 
     def test_settings_grouping_and_labels(self) -> None:
         """终端日志、完整诊断和实时预览独立，移除旧截图开关。"""

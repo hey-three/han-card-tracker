@@ -192,3 +192,45 @@ class LayoutDraftTests(unittest.TestCase):
         save.assert_not_called()
         warning.assert_called_once()
         self.assertEqual(settings.WINDOW_LAYOUTS['自动甲']['mode'], 'auto')
+
+    def test_multiple_captures_keep_fifo_and_preserve_boxes_when_switching(self) -> None:
+        """同窗多次截图保留最新上限张数，左右切换参考图时框选完整保留并叠加显示。"""
+        with patch.object(settings, 'LAYOUT_REFERENCE_LIMIT', 5):
+            colors = [(10, 0, 0), (20, 0, 0), (30, 0, 0), (40, 0, 0), (50, 0, 0), (60, 0, 0)]
+            for idx, color in enumerate(colors):
+                with patch(
+                    'ui.layout_editor_dialog.capture_window_by_title',
+                    return_value=Image.new('RGB', (1000, 600), color),
+                ):
+                    self.editor._capture_window()
+                if idx == 0:
+                    self.change_hand()
+
+            self.assertEqual(len(self.editor._reference_images), 5)
+            self.assertEqual(self.editor.lbl_reference_counter.text(), '参考图 5 / 5')
+            self.assertFalse(self.editor.btn_next_reference.isEnabled())
+            self.assertTrue(self.editor.btn_prev_reference.isEnabled())
+            assert self.editor._captured_image is not None
+            self.assertEqual(self.editor._captured_image.getpixel((0, 0)), (60, 0, 0))
+            self.assertEqual(self.editor.canvas.get_rects()['player_hand'], (50, 60, 400, 180))
+
+            # 向前切换到第 1 张（原第 2 次截图，最早一次已被 FIFO 淘汰），框选区域不清除
+            for _ in range(4):
+                self.editor.btn_prev_reference.click()
+            self.assertEqual(self.editor.lbl_reference_counter.text(), '参考图 1 / 5')
+            self.assertFalse(self.editor.btn_prev_reference.isEnabled())
+            self.assertTrue(self.editor.btn_next_reference.isEnabled())
+            self.assertEqual(self.editor._captured_image.getpixel((0, 0)), (20, 0, 0))
+            self.assertEqual(self.editor.canvas.get_rects()['player_hand'], (50, 60, 400, 180))
+
+            # 保存后重新打开编辑器，保留的 5 张图全部可切换且五区齐全
+            self.editor._save_layout()
+            with patch('ui.layout_editor_dialog.capture_window_by_title') as capture:
+                reopened = LayoutEditorDialog(initial_layout_name='乙')
+                self.addCleanup(self.dispose_editor, reopened)
+                capture.assert_not_called()
+            self.assertEqual(len(reopened._reference_images), 5)
+            self.assertEqual(reopened.lbl_reference_counter.text(), '参考图 5 / 5')
+            reopened.btn_prev_reference.click()
+            self.assertEqual(reopened.lbl_reference_counter.text(), '参考图 4 / 5')
+            self.assertEqual(reopened.canvas.get_rects()['player_hand'], (50, 60, 400, 180))

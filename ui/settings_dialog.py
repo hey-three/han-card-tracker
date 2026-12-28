@@ -372,6 +372,7 @@ class SettingsDialog(QDialog):
     opening_trigger_changed = Signal(int)
 
     manual_inference_changed = Signal(int)
+    layout_reference_limit_changed = Signal(int)
     diagnostics_changed = Signal(int)
     diagnostic_disk_changed = Signal(float)
 
@@ -414,7 +415,7 @@ class SettingsDialog(QDialog):
         """
         super().__init__(parent)
         self.setWindowTitle("设置")
-        self.setMinimumSize(680, 400)
+        self.setMinimumWidth(680)
 
         self.on_interval_change_callback = on_interval_change_callback
         self.on_layout_change_callback = on_layout_change_callback
@@ -589,15 +590,18 @@ class SettingsDialog(QDialog):
         self.layout_mode_details = QFrame()
         self.layout_mode_details.setObjectName("LayoutModeDetails")
         self.layout_mode_details.setFrameShape(QFrame.Shape.NoFrame)
+        self.layout_mode_details.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         details_layout = QVBoxLayout(self.layout_mode_details)
         details_layout.setContentsMargins(18, 5, 0, 5)
 
         self.layout_settings_group = QGroupBox()
         self.layout_settings_group.setObjectName("LayoutSettingsGroup")
+        self.layout_settings_group.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         group_layout = QVBoxLayout(self.layout_settings_group)
         group_layout.setContentsMargins(10, 14, 10, 8)
 
         self.layout_mode_stack = QStackedWidget(self.layout_settings_group)
+        self.layout_mode_stack.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Fixed)
         self.auto_layout_panel = QWidget(self.layout_mode_stack)
         auto_panel_layout = QVBoxLayout(self.auto_layout_panel)
         auto_panel_layout.setContentsMargins(0, 0, 0, 0)
@@ -762,7 +766,7 @@ class SettingsDialog(QDialog):
             advanced_layout,
             "识别置信度：",
             "ConfidenceCombo",
-            ["0.3", "0.4", "0.5", "0.6", "0.7", "0.8"],
+            [f"{value:g}" for value in settings.CONFIDENCE_OPTIONS],
             self._on_confidence_changed,
             tooltip="YOLO 检测置信度阈值，越低识别越多但可能误检，越高越准确但可能漏检",
         )
@@ -803,6 +807,16 @@ class SettingsDialog(QDialog):
             self._on_show_current_screenshot_changed,
             tooltip="显示本轮实际传给 YOLO 的原图或拼图",
         )
+
+        self.combo_layout_reference_limit = self._add_combo_row(
+            advanced_layout,
+            "布局参考图张数：",
+            "LayoutReferenceLimitCombo",
+            [f"{count}张" for count in settings.LAYOUT_REFERENCE_LIMIT_OPTIONS],
+            self.layout_reference_limit_changed.emit,
+            tooltip="手动框选布局时每个布局最多保留的参考截图数量（5～10张），超过后自动删除最早的一张",
+        )
+        self.set_current_layout_reference_limit(int(settings.LAYOUT_REFERENCE_LIMIT))
 
         self.switch_debug_mode = self._add_switch_row(
             advanced_layout,
@@ -1050,15 +1064,6 @@ class SettingsDialog(QDialog):
         index = self.combo_interval.findText(interval_text)
         self._set_combo_current_safely(self.combo_interval, index)
 
-    def set_current_layout(self, layout_name: str) -> None:
-        """恢复当前手动布局选择，不触发切换回调。
-
-        Args:
-            layout_name: 已保存的手动布局名称。
-        """
-        index = self.combo_layout.findText(layout_name)
-        self._set_combo_current_safely(self.combo_layout, index)
-
     def set_current_layout_mode(self, mode: str, window_title: str = "") -> None:
         """按当前活动布局恢复顶层模式和自动窗口标题。
 
@@ -1159,6 +1164,22 @@ class SettingsDialog(QDialog):
         """
         self.switch_show_current_screenshot.set_checked_silently(show_current_screenshot)
 
+    def set_current_layout_reference_limit(self, limit: int) -> None:
+        """回显已保存的布局参考图保留张数，不触发重复保存。
+
+        Args:
+            limit: 每个布局最多保留的参考截图张数（5～10）。
+        """
+        value = int(limit)
+        index = self.combo_layout_reference_limit.findText(f"{value}张")
+        if index < 0 and self.combo_layout_reference_limit.count() > 0:
+            options = [
+                (i, int(self.combo_layout_reference_limit.itemText(i).removesuffix("张")))
+                for i in range(self.combo_layout_reference_limit.count())
+            ]
+            index = min(options, key=lambda item: abs(item[1] - value))[0]
+        self._set_combo_current_safely(self.combo_layout_reference_limit, index)
+
     def _on_diagnostic_disk_edited(self) -> None:
         """只提交编辑完成后的磁盘额度，等后端确认后再持久化。"""
         value = self.spin_diagnostic_disk.value()
@@ -1242,18 +1263,6 @@ class SettingsDialog(QDialog):
             ]
             index = min(options, key=lambda item: abs(item[1] - value))[0]
         self._set_combo_current_safely(self.combo_confidence, index)
-
-    def refresh_model_list(self, selected_name=None):
-        """刷新模型下拉列表。"""
-        from config.settings import _scan_model_dirs
-
-        model_dirs = _scan_model_dirs()
-        self._set_combo_items(self.combo_model, model_dirs, default_index=0)
-        target = selected_name or (model_dirs[0] if model_dirs else None)
-        if target:
-            idx = self.combo_model.findText(target)
-            if idx >= 0:
-                self._set_combo_current_safely(self.combo_model, idx)
 
     def _setup_about_settings(self) -> None:
         """展示应用版本、使用说明、项目简介、GitHub主页、联系邮箱和QQ交流群。"""
