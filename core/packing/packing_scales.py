@@ -5,8 +5,7 @@ from collections.abc import Collection, Sequence
 from statistics import median
 
 from config.packing_profile import INITIAL_REGION_SCALES
-from core.auto_layout import Box
-from core.frame_packing import Detection
+from core.types import Box, Detection
 
 
 class AdaptivePackingScales:

@@ -28,7 +28,7 @@ def stage_selection(layout: Mapping[str, list[float]], recording: bool) -> tuple
 
     Args:
         layout: 当前用户框选的全部区域。
-        recording: 是否使用包含三家出牌区的五区集合（记牌中或无底牌兜底探测）。
+        recording: 是否进入记牌阶段使用包含三家出牌区的五区集合。
     Returns:
         当前阶段的名称和原始归一化矩形。
     Raises:

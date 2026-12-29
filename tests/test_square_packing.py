@@ -3,10 +3,10 @@
 from math import ceil, floor
 import unittest
 
-from core.frame_packing import Detection, PackingPlan, Tile
-from core.square_packing import make_square_plan, plan_metrics, union_area
+from core.packing.frame_packing import Detection, PackingPlan, Tile
+from core.packing.square_packing import make_square_plan, plan_metrics, union_area
 from config import settings
-from core.layout_analyzer import LayoutAnalyzer
+from core.layout.layout_analyzer import LayoutAnalyzer
 from test_packed_pipeline import raw_result
 
 

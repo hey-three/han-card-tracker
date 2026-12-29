@@ -3,65 +3,18 @@
 from __future__ import annotations
 
 from collections import Counter
-from core.bottom_region import BottomRegion
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from math import isfinite
 from statistics import median
-from typing import Protocol, cast
+from typing import cast
+
+from core.layout.bottom_region import BottomRegion
+from core.types import Box, BoxTensor, ClassTensor, YoloBoxes, YoloResult
 
 
 REGIONS = ("player_hand", "landlord_cards", "opponent_left", "player_played", "opponent_right")
 PLAY_REGIONS = REGIONS[2:]
-Box = tuple[float, float, float, float]
-
-
-class BoxTensor(Protocol):
-    """检测坐标张量的最小读取接口。"""
-
-    def cpu(self) -> BoxTensor:
-        """返回 CPU 张量。"""
-        ...
-
-    def tolist(self) -> list[list[float]]:
-        """返回坐标列表。"""
-        ...
-
-
-class ClassTensor(Protocol):
-    """类别及置信度张量的最小读取接口。"""
-
-    def cpu(self) -> ClassTensor:
-        """返回 CPU 张量。"""
-        ...
-
-    def tolist(self) -> list[float]:
-        """返回数值列表。"""
-        ...
-
-
-class YoloBoxes(Protocol):
-    """YOLO 检测框读取接口。
-
-    Attributes:
-        xyxy: 原始像素坐标张量。
-        cls: 类别编号张量。
-    """
-
-    xyxy: BoxTensor
-    cls: ClassTensor
-
-
-class YoloResult(Protocol):
-    """YOLO 单帧结果读取接口。
-
-    Attributes:
-        boxes: 检测框，未检测到目标时可以为 None。
-        names: 类别编号到 YOLO 标签的映射。
-    """
-
-    boxes: YoloBoxes | None
-    names: Mapping[int, str]
 
 
 @dataclass(frozen=True)
@@ -500,6 +453,7 @@ class AutoLayoutAnalyzer:
         assert self._hand is not None
         hand_top = self._hand.bounds[1]
         hand_cards = [c for c in cards if c.bbox[1] >= hand_top - .55 * self._hand.height]
+        self._maybe_expand_hand_reference(hand_cards)
         self._update_hand_evidence(hand_cards, required)
         bottom_cards = self._bottom_region.observe(cards, required) if bottom_cards is None else list(bottom_cards)
         regions: dict[str, list[CardBox]] = {"player_hand": hand_cards}
@@ -551,6 +505,28 @@ class AutoLayoutAnalyzer:
             self._last_visible = assignments
         message = "自动布局：出牌移动中，等待位置稳定" if moving else "自动布局：已定位，正在跟踪出牌"
         return LayoutObservation(regions, message)
+
+    def _maybe_expand_hand_reference(self, hand_cards: Sequence[CardBox]) -> None:
+        """当初始仅定位到局部手牌且后续扩充为合法超集时，同步扩展手牌横向参照。
+
+        仅在当前手牌合法、为原参照牌面的超集且横向跨度更宽时更新参照，
+        出牌导致手牌减少时绝不收缩参照宽度。
+
+        Args:
+            hand_cards: 当前帧识别到的下部手牌框序列。
+        """
+        if self._hand is None or len(hand_cards) <= len(self._hand.cards) or len(hand_cards) > 20:
+            return
+        curr_counts = Counter(c.name for c in hand_cards)
+        if self._limits is not None and any(n > self._limits.get(k, 0) for k, n in curr_counts.items()):
+            return
+        if Counter(self._hand.signature) - curr_counts:
+            return
+        candidate = CardGroup(list(hand_cards))
+        old_width = self._hand.bounds[2] - self._hand.bounds[0]
+        new_width = candidate.bounds[2] - candidate.bounds[0]
+        if new_width >= old_width:
+            self._hand = candidate
 
     def _update_hand_evidence(self, hand: Sequence[CardBox], required: int) -> None:
         """短暂保留手牌减少的牌面，辅助判断紧接着出现的本家出牌。

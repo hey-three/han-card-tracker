@@ -54,7 +54,7 @@ class TrackerTests(unittest.TestCase):
 
     def test_diagnostics_follow_order_independent_confirmation(self) -> None:
         """显示顺序变化后实际完成确认，诊断不能仍然报告该区域待确认。"""
-        from core.diagnostic_state import decision_reasons, tracker_snapshot
+        from core.diagnostics.state import decision_reasons, tracker_snapshot
         self.feed(1)
         settings.FRAME_LENGTH = 2
         self.frame['opponent_left'] = ['8', '9', '10', 'J', 'Q']

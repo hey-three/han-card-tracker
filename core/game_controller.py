@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from copy import deepcopy
 from io import BytesIO
 from pathlib import Path
@@ -10,24 +10,23 @@ from typing import TYPE_CHECKING, cast
 import time
 import traceback
 
-from core.diagnostics import DiagnosticRecorder, DiagnosticFrame, boxes_json
-from core.diagnostic_state import tracker_snapshot, decision_reasons
-
 import config.settings as settings
 from config.packing_profile import PACKED_INPUT_SIZE, stage_selection
-from core.base_tracker import BaseCardTracker
-from core.auto_layout import AutoLayoutAnalyzer, read_yolo_boxes
+from core.diagnostics import DiagnosticFrame, DiagnosticRecorder, boxes_json
+from core.diagnostics.state import decision_reasons, tracker_snapshot
+from core.games import create_tracker
+from core.games.base_tracker import BaseCardTracker
 from core.games.doudizhu import DoudizhuTracker
-from core.packed_pipeline import PackedPipeline
-from core.preview_regions import preview_regions
-from core.detection_filter import resolve_duplicate_detections
-from core.frame_packing import read_detections
+from core.layout.auto_layout import AutoLayoutAnalyzer, LayoutObservation, read_yolo_boxes
+from core.layout.layout_analyzer import LayoutAnalyzer
+from core.layout.preview_regions import preview_regions
+from core.packing.packed_pipeline import PackedPipeline
+from core.types import read_detections
+from core.vision.detection_filter import resolve_duplicate_detections
+from core.vision.screen_capture import ScreenCapture
 
 if TYPE_CHECKING:
-    from core.yolo_inferencer import YoloInferencer
-from core.layout_analyzer import LayoutAnalyzer
-from core.games import create_tracker
-from core.screen_capture import ScreenCapture
+    from core.vision.yolo_inferencer import YoloInferencer
 
 
 class GameController:
@@ -235,10 +234,7 @@ class GameController:
         regions = None
         scales = None
         if not isinstance(self.layout_analyzer, AutoLayoutAnalyzer):
-            use_five_regions = (
-                self.tracker.state == settings.STARTED_RECORD_CARD
-                or (isinstance(self.tracker, DoudizhuTracker) and self.tracker.needs_opening_table_scan)
-            )
+            use_five_regions = self.tracker.state == settings.STARTED_RECORD_CARD
             names, selected = stage_selection(self.layout_config["layout"], use_five_regions)
             if settings.PACKED_INFERENCE:
                 regions = selected
@@ -281,6 +277,7 @@ class GameController:
         # 几何布局分析（把 raw box 切分到不同区域并做二维排序）
         # 输入：YOLO 原始检测结果 + 图片尺寸
         # 输出：{区域名: [{"bbox": (x1,y1,x2,y2), "name": yolo_label}, ...]}
+        observation: LayoutObservation | None = None
         known_regions: set[str] | None = None
         if isinstance(self.layout_analyzer, AutoLayoutAnalyzer):
             if not isinstance(self.tracker, DoudizhuTracker):
@@ -291,20 +288,7 @@ class GameController:
         else:
             region_boxes = self.layout_analyzer.parse_and_sort(raw_result, img.size if img else (0, 0), names)
             known_regions = set(names) if valid_frame else set()
-        if self.last_screenshot_jpeg is not None:
-            overlay_started = time.perf_counter()
-            if isinstance(self.layout_analyzer, AutoLayoutAnalyzer):
-                self.last_screenshot_regions = preview_regions(
-                    {}, observed=observation.regions, search=self.layout_analyzer.preview_search_regions,
-                    fixed={'landlord_cards': self.layout_analyzer.bottom_region},
-                )
-            else:
-                preview_layout = (self.layout_config['layout'] if self.packed_pipeline.last_input_plan is None else
-                                  {key: self.layout_config['layout'][key] for key in names})
-                self.last_screenshot_regions = preview_regions(
-                    preview_layout, plan=self.packed_pipeline.last_input_plan,
-                )
-            preview_ms += (time.perf_counter()-overlay_started)*1000
+        preview_ms += self._update_preview_regions(names, observation)
         # 业务逻辑映射（将 YOLO 标签转换为游戏牌点名称）
         # 输入：{区域名: [{"bbox": ..., "name": "three"}, ...]}  （YOLO 原始标签）
         # 输出：{区域名: ["3", "A", "小", ...]}  （通过 YOLO_TO_CARD_MAPPING 转换后的业务牌点）
@@ -339,6 +323,37 @@ class GameController:
                 trace.cancel()
         return remain_cards, zone_cards, yolo_ms
 
+    def _update_preview_regions(
+        self, names: Sequence[str], observation: LayoutObservation | None,
+    ) -> float:
+        """在启用实时预览且存在有效输入图时计算预览框元数据。
+
+        Args:
+            names: 手动布局本帧实际参与的区域键序列。
+            observation: 自动布局本帧观测结果；手动布局时为 None。
+
+        Returns:
+            构建预览标注元数据所消耗的毫秒数。
+        """
+        if self.last_screenshot_jpeg is None:
+            return 0.0
+        overlay_started = time.perf_counter()
+        if isinstance(self.layout_analyzer, AutoLayoutAnalyzer) and observation is not None:
+            self.last_screenshot_regions = preview_regions(
+                {}, observed=observation.regions, search=self.layout_analyzer.preview_search_regions,
+                fixed={"landlord_cards": self.layout_analyzer.bottom_region},
+            )
+        else:
+            preview_layout = (
+                self.layout_config["layout"]
+                if self.packed_pipeline.last_input_plan is None
+                else {key: self.layout_config["layout"][key] for key in names}
+            )
+            self.last_screenshot_regions = preview_regions(
+                preview_layout, plan=self.packed_pipeline.last_input_plan,
+            )
+        return (time.perf_counter() - overlay_started) * 1000
+
     def reset(self) -> None:
         """重置记牌器和自动布局参照到初始状态。"""
         self.tracker.reset()
@@ -355,12 +370,19 @@ class GameController:
             return self.layout_analyzer.last_observation.message + " · " + self.packed_pipeline.route + suffix
         state = "记牌中"
         if isinstance(self.tracker, DoudizhuTracker) and self.tracker.state != settings.STARTED_RECORD_CARD:
-            state = "保留上一局，等待底牌出现" if self.tracker.awaiting_next_round else "等待底牌出现"
-            if self.tracker.state == settings.HAS_STARTED:
-                state = "已开局，等待非空手牌稳定"
-            elif self.tracker._bottom_start_frames:
-                required = max(1, int(settings.FRAME_LENGTH))
-                state = f"底牌确认 {self.tracker._bottom_start_frames}/{required}"
+            required = max(1, int(settings.FRAME_LENGTH))
+            if settings.OPENING_TRIGGER == "hand_only":
+                progress = self.tracker.hand_confirm_progress
+                if progress > 0:
+                    state = f"手牌稳定确认 {progress}/{required}"
+                else:
+                    state = "保留上一局，等待新手牌" if self.tracker.awaiting_next_round else "等待手牌稳定"
+            else:
+                state = "保留上一局，等待底牌出现" if self.tracker.awaiting_next_round else "等待底牌出现"
+                if self.tracker.state == settings.HAS_STARTED:
+                    state = "已开局，等待非空手牌稳定"
+                elif self.tracker._bottom_start_frames:
+                    state = f"底牌确认 {self.tracker._bottom_start_frames}/{required}"
         return f"手动布局 · {self.packed_pipeline.route} · {state}{suffix}"
 
     @staticmethod
@@ -389,7 +411,7 @@ class GameController:
             OSError: 权重不可读取。
             RuntimeError: 模型初始化失败。
         """
-        from core.yolo_inferencer import YoloInferencer
+        from core.vision.yolo_inferencer import YoloInferencer
 
         return YoloInferencer()
 
@@ -486,10 +508,9 @@ class GameController:
             raise ValueError("存在不能直接热更新的属性")
         previous = settings.runtime_snapshot()
         settings.apply_runtime_settings(updates)
-        if "OPENING_TRIGGER" in updates and settings.OPENING_TRIGGER != "bottom_or_hand":
-            if isinstance(self.tracker, DoudizhuTracker) and self.tracker.state == settings.WAIT_BEGIN:
-                self.tracker._seen_twenty_hand = None
-                self.tracker._seen_self_plays.clear()
+        if "OPENING_TRIGGER" in updates and isinstance(self.tracker, DoudizhuTracker):
+            if self.tracker.state == settings.WAIT_BEGIN:
+                self.tracker._bottom_start_frames = 0
         if 'FULL_DIAGNOSTICS' in updates or 'DIAGNOSTIC_DISK_GIB' in updates:
             recorder = getattr(self, 'diagnostics', None)
             old_quota = recorder.limits.disk if recorder is not None else None

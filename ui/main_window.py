@@ -1081,10 +1081,10 @@ class CardUI(QMainWindow):
         """后端确认后保存开局触发方式，不清空正在进行的牌局。
 
         Args:
-            index: 0为仅底牌（bottom_only），1为底牌与手牌（bottom_or_hand）。
+            index: 0为仅底牌（bottom_only），1为仅手牌（hand_only）。
         """
         if index in (0, 1):
-            mode = 'bottom_or_hand' if index == 1 else 'bottom_only'
+            mode = 'hand_only' if index == 1 else 'bottom_only'
             self._apply_setting('opening_trigger', mode, 'OPENING_TRIGGER')
 
     def _clear_input_preview(self) -> None:

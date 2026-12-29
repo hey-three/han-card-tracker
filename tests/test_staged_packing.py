@@ -5,9 +5,9 @@ import unittest
 from PIL import Image
 
 from config.packing_profile import MEASURED_CARD_HEIGHTS, PACKED_INPUT_SIZE, REFERENCE_CARD_HEIGHT, REGION_SCALE_FACTORS, stage_regions
-from core.square_packing import _source_rects, make_rect_plan, union_area
-from core.frame_packing import Detection, PackingPlan, Tile
-from core.packed_pipeline import PackedPipeline
+from core.packing.square_packing import _source_rects, make_rect_plan, union_area
+from core.packing.frame_packing import Detection, PackingPlan, Tile
+from core.packing.packed_pipeline import PackedPipeline
 from utils.preview_packing import EXAMPLE_LAYOUTS
 
 
@@ -118,7 +118,7 @@ class StagedPackingTests(unittest.TestCase):
         cards, reason = plan.restore([Detection('A', whole.project((240., 220., 280., 260.))),
                                       Detection('K', partial.project((250., 220., 280., 260.)))])
         self.assertEqual(reason, '')
-        from core.detection_filter import resolve_duplicate_detections
+        from core.vision.detection_filter import resolve_duplicate_detections
         self.assertEqual([card.name for card in resolve_duplicate_detections(cards)[0]], ['A'])
 
 

@@ -8,10 +8,11 @@ from unittest.mock import Mock, patch
 from PIL import Image
 
 from config import settings
-from core.detection_filter import resolve_duplicate_detections
-from core.frame_packing import Detection, PackingPlan, Tile
 from core.game_controller import GameController
-from core.layout_analyzer import LayoutAnalyzer
+from core.layout.layout_analyzer import LayoutAnalyzer
+from core.packing.frame_packing import PackingPlan, Tile
+from core.types import Detection
+from core.vision.detection_filter import resolve_duplicate_detections
 from test_packed_pipeline import raw_result
 
 

@@ -153,13 +153,14 @@ class SettingsTests(unittest.TestCase):
                 settings.save_setting("frame_length", value)
 
     def test_opening_trigger_validation_and_persistence(self) -> None:
-        """校验并持久化开局触发方式，拒绝非字符串或未知模式。"""
-        settings.save_opening_trigger("bottom_or_hand")
-        self.assertEqual(settings.OPENING_TRIGGER, "bottom_or_hand")
-        self.assertEqual(read_config(str(self.path))["opening_trigger"], "bottom_or_hand")
+        """校验并持久化仅底牌/仅手牌开局触发方式，拒绝非字符串、已移除旧值或未知模式。"""
+        settings.save_opening_trigger("hand_only")
+        self.assertEqual(settings.OPENING_TRIGGER, "hand_only")
+        self.assertEqual(read_config(str(self.path))["opening_trigger"], "hand_only")
         settings.save_opening_trigger("bottom_only")
         self.assertEqual(settings.OPENING_TRIGGER, "bottom_only")
-        for bad, error in (("invalid", ValueError), ("", ValueError), (True, TypeError), (1, TypeError)):
+        for bad, error in (("invalid", ValueError), ("bottom_or_hand", ValueError),
+                           ("", ValueError), (True, TypeError), (1, TypeError)):
             with self.subTest(bad=bad), self.assertRaises(error):
                 settings.save_setting("opening_trigger", bad)
 

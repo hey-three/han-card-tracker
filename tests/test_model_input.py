@@ -7,8 +7,8 @@ import unittest
 
 import yaml
 
-from core.model_export_cache import ModelExportCache
-from core.model_input import ModelInput, load_model_input, static_backend_shape
+from core.vision.model_export_cache import ModelExportCache
+from core.vision.model_input import ModelInput, load_model_input, static_backend_shape
 
 
 class ModelInputTests(unittest.TestCase):
@@ -148,7 +148,7 @@ class ModelInputTests(unittest.TestCase):
         with cache.export_source() as source:
             candidate = source.with_suffix('.onnx')
             candidate.write_bytes(b'new ONNX')
-            with patch('core.model_export_cache.tempfile.NamedTemporaryFile', side_effect=OSError('disk full')):
+            with patch('core.vision.model_export_cache.tempfile.NamedTemporaryFile', side_effect=OSError('disk full')):
                 with self.assertRaises(OSError):
                     cache.publish(candidate)
             self.assertEqual(cache.artifact.read_bytes(), b'old ONNX')

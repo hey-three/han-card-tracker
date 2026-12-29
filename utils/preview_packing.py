@@ -7,9 +7,10 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-from core.frame_packing import Box, PackingPlan
-from core.packed_pipeline import PackedPipeline
-from core.square_packing import make_square_plan, plan_metrics, union_area
+from core.packing.frame_packing import PackingPlan
+from core.packing.packed_pipeline import PackedPipeline
+from core.packing.square_packing import make_square_plan, plan_metrics, union_area
+from core.types import Box
 
 EXAMPLE_LAYOUTS: dict[str, list[Box]] = {
     "full": [(.37, 0., .55, .08), (.2, .25, .47, .45), (.48, .25, .85, .45),

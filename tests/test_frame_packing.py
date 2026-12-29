@@ -2,8 +2,8 @@
 
 import unittest
 
-from core.frame_packing import Detection, PackingPlan, Tile, make_plan
-from core.detection_filter import resolve_duplicate_detections
+from core.packing.frame_packing import Detection, PackingPlan, Tile, make_plan
+from core.vision.detection_filter import resolve_duplicate_detections
 
 
 class PackingTests(unittest.TestCase):

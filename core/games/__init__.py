@@ -14,7 +14,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from core.base_tracker import BaseCardTracker
+    from core.games.base_tracker import BaseCardTracker
 
 # 游戏名称 → Tracker 子类的注册表
 # 延迟导入以避免循环依赖

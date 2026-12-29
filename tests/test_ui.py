@@ -568,7 +568,7 @@ class UITests(unittest.TestCase):
             )
             self.assertEqual(
                 [dialog.combo_opening_trigger.itemText(i) for i in range(dialog.combo_opening_trigger.count())],
-                ['仅底牌', '底牌与手牌'],
+                ['仅底牌', '仅手牌'],
             )
             self.assertEqual(dialog.combo_opening_trigger.currentIndex(), 0)
             basic_labels = {label.text() for label in dialog.tab1.findChildren(QLabel)}
@@ -580,15 +580,15 @@ class UITests(unittest.TestCase):
             self.window.worker.state = 'ready'
             with patch.object(self.window.worker, 'update_settings', return_value=77) as update_call:
                 dialog.combo_opening_trigger.setCurrentIndex(1)
-                update_call.assert_called_once_with({'OPENING_TRIGGER': 'bottom_or_hand'})
+                update_call.assert_called_once_with({'OPENING_TRIGGER': 'hand_only'})
             self.assertEqual(settings.OPENING_TRIGGER, 'bottom_only')
             self.window.worker.command_completed.emit(77, 'update_settings', True, '')
-            self.assertEqual(settings.OPENING_TRIGGER, 'bottom_or_hand')
+            self.assertEqual(settings.OPENING_TRIGGER, 'hand_only')
             with patch.object(self.window.worker, 'update_settings', return_value=78):
                 dialog.combo_opening_trigger.setCurrentIndex(0)
             with patch('ui.main_window.QMessageBox.warning'):
                 self.window.worker.command_completed.emit(78, 'update_settings', False, 'rejected')
-            self.assertEqual(settings.OPENING_TRIGGER, 'bottom_or_hand')
+            self.assertEqual(settings.OPENING_TRIGGER, 'hand_only')
             self.assertEqual(dialog.combo_opening_trigger.currentIndex(), 1)
             self.window._settings_dialog = None
 

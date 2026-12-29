@@ -12,11 +12,11 @@ from PySide6.QtCore import QCoreApplication, QEvent, QRect, Qt
 from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import QApplication, QWidget
 
-from core.auto_layout import AutoLayoutAnalyzer, CardBox
+from core.layout.auto_layout import AutoLayoutAnalyzer, CardBox
 from ui.window_metrics import COMPACT_WINDOW_WIDTH
-from core.frame_packing import PackingPlan, Tile
-from core.preview_regions import preview_regions
-from core.square_packing import make_rect_plan
+from core.packing.frame_packing import PackingPlan, Tile
+from core.layout.preview_regions import preview_regions
+from core.packing.square_packing import make_rect_plan
 from ui.screenshot_preview import ScreenshotPreviewDialog
 
 

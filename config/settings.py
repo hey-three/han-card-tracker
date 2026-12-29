@@ -363,12 +363,19 @@ if not isinstance(PANEL_ARRANGEMENT, str):
 if PANEL_ARRANGEMENT not in ('vertical', 'horizontal'):
     raise ValueError('panel_arrangement 必须是 vertical 或 horizontal')
 
-# 开局触发方式：bottom_only（仅检测到底牌开局，默认）或 bottom_or_hand（底牌或手牌守恒兜底均可开局）。
-OPENING_TRIGGER = config.get('opening_trigger', 'bottom_only')
-if not isinstance(OPENING_TRIGGER, str):
+# 开局触发方式：bottom_only（仅底牌，默认）或 hand_only（仅手牌）；旧配置 bottom_or_hand 启动时平滑兼容为 hand_only。
+OPENING_TRIGGER_OPTIONS: tuple[tuple[str, str], ...] = (
+    ('bottom_only', '仅底牌'),
+    ('hand_only', '仅手牌'),
+)
+_raw_opening_trigger = config.get('opening_trigger', 'bottom_only')
+if not isinstance(_raw_opening_trigger, str):
     raise TypeError('opening_trigger 必须是字符串')
-if OPENING_TRIGGER not in ('bottom_only', 'bottom_or_hand'):
-    raise ValueError('opening_trigger 必须是 bottom_only 或 bottom_or_hand')
+if _raw_opening_trigger == 'bottom_or_hand':
+    _raw_opening_trigger = 'hand_only'
+if _raw_opening_trigger not in ('bottom_only', 'hand_only'):
+    raise ValueError('opening_trigger 必须是 bottom_only 或 hand_only')
+OPENING_TRIGGER = _raw_opening_trigger
 
 class _LayoutOptions(TypedDict, total=False):
     """兼容旧配置的可选布局字段。
@@ -454,8 +461,8 @@ def _validate_setting(key: str, value: object) -> None:
         raise ValueError('当前是CPU版，使用GPU请下载CPU/GPU版')
     if key == "panel_arrangement" and value not in ("vertical", "horizontal"):
         raise ValueError('界面排列只能是 vertical 或 horizontal')
-    if key == "opening_trigger" and value not in ("bottom_only", "bottom_or_hand"):
-        raise ValueError('开局触发只能是 bottom_only 或 bottom_or_hand')
+    if key == "opening_trigger" and value not in ("bottom_only", "hand_only"):
+        raise ValueError('开局触发只能是 bottom_only 或 hand_only')
 
 
 def diagnostic_disk_bytes() -> int:
@@ -644,7 +651,7 @@ def save_opening_trigger(opening_trigger: str) -> None:
     """保存 opening_trigger，成功后同步内存。
 
     Args:
-        opening_trigger: bottom_only（仅底牌）或 bottom_or_hand（底牌与手牌）。
+        opening_trigger: bottom_only（仅底牌）或 hand_only（仅手牌）。
 
     Raises:
         TypeError: 值类型错误。

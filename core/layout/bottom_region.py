@@ -6,7 +6,8 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from core.auto_layout import Box, CardBox
+    from core.layout.auto_layout import CardBox
+    from core.types import Box
 
 
 class BottomRegion:

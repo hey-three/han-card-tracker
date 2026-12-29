@@ -682,8 +682,8 @@ class SettingsDialog(QDialog):
 
         self.combo_opening_trigger = self._add_combo_row(
             basic_layout, "开局触发：", "OpeningTriggerCombo",
-            ["仅底牌", "底牌与手牌"], self.opening_trigger_changed.emit,
-            tooltip="仅底牌：只通过检测到底牌开始记牌，开局前拼图保持高倍率两区；底牌与手牌：检测到底牌，或底牌漏检时通过手牌张数与出牌守恒自动开局",
+            [label for _, label in settings.OPENING_TRIGGER_OPTIONS], self.opening_trigger_changed.emit,
+            tooltip="仅底牌：检测到底牌连续稳定后开局并扣除首次稳定手牌；仅手牌：仅通过手牌判断开局，检测到稳定手牌即直接扣除，后续手牌扩充为超集时自动补扣新增牌面",
         )
         self.set_current_opening_trigger(settings.OPENING_TRIGGER)
 
@@ -754,9 +754,9 @@ class SettingsDialog(QDialog):
         """回显已保存的开局触发方式，避免刷新触发重复保存。
 
         Args:
-            opening_trigger: bottom_only为仅底牌，bottom_or_hand为底牌与手牌。
+            opening_trigger: bottom_only为仅底牌，hand_only为仅手牌。
         """
-        self._set_combo_current_safely(self.combo_opening_trigger, int(opening_trigger == 'bottom_or_hand'))
+        self._set_combo_current_safely(self.combo_opening_trigger, int(opening_trigger == 'hand_only'))
 
     def _setup_advanced_settings(self) -> None:
         """在高级设置标签页中添加控件。"""

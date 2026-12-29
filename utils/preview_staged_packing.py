@@ -7,8 +7,8 @@ from pathlib import Path
 from PIL import Image, ImageDraw
 
 from config.packing_profile import MEASURED_CARD_HEIGHTS, PACKED_INPUT_SIZE, stage_regions
-from core.packed_pipeline import PackedPipeline
-from core.square_packing import make_rect_plan, plan_metrics
+from core.packing.packed_pipeline import PackedPipeline
+from core.packing.square_packing import make_rect_plan, plan_metrics
 from utils.preview_packing import EXAMPLE_LAYOUTS, font, pixel_regions
 
 

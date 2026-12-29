@@ -9,13 +9,13 @@ from unittest.mock import Mock, patch
 from PIL import Image
 
 from config import settings
-from core.auto_layout import AutoLayoutAnalyzer, CardBox
+from config.packing_profile import PACKED_INPUT_SIZE, stage_regions
 from core.game_controller import GameController
 from core.games.doudizhu import DoudizhuTracker
-from core.frame_packing import Detection
-from core.layout_analyzer import LayoutAnalyzer
-from core.square_packing import make_rect_plan
-from config.packing_profile import PACKED_INPUT_SIZE, stage_regions
+from core.layout.auto_layout import AutoLayoutAnalyzer, CardBox
+from core.layout.layout_analyzer import LayoutAnalyzer
+from core.packing.square_packing import make_rect_plan
+from core.types import Detection
 from test_auto_layout import opening, row
 from test_packed_pipeline import raw_result
 
@@ -66,8 +66,7 @@ class RoundLifecycleTests(unittest.TestCase):
         self.controller.screen_capture.capture_window.return_value = self.image if captured else None
         for _ in range(count):
             if self.manual_plan is not None:
-                recording = (self.tracker.state == settings.STARTED_RECORD_CARD
-                             or self.tracker.needs_opening_table_scan)
+                recording = self.tracker.state == settings.STARTED_RECORD_CARD
                 names, regions, _ = stage_regions(self.controller.layout_config['layout'], recording)
                 scales = self.controller.packed_pipeline.scale_weights(self.image.size, self.controller.layout_config['layout'], names)
                 key = (recording, tuple(scales))
@@ -236,21 +235,25 @@ class RoundLifecycleTests(unittest.TestCase):
                     self.feed(self.hand, 6)
                     self.assertEqual(sum(self.tracker.remain_cards.values()), 54-count)
 
-    def test_middle_flip_without_top_bottom_never_starts_or_records(self) -> None:
-        """底牌与手牌模式下，无底牌时叫地主或散牌不扣牌，出现合法对手出牌才兜底开局。"""
-        with patch.object(settings, "OPENING_TRIGGER", "bottom_or_hand"):
+    def test_hand_only_pipeline_starts_without_bottom_and_expands_superset_hand(self) -> None:
+        """仅手牌模式下自动与手动布局均无需底牌直接开局扣牌，手牌超集扩充补扣差集且自动布局同步扩展横向参照。"""
+        with patch.object(settings, "OPENING_TRIGGER", "hand_only"):
             for manual in (False, True):
-                if manual:
-                    self.use_manual_layout()
-                self.controller.reset()
-                self.feed(self.hand + row(["A", "K", "Q"], .22, .37), 6, bottom=[])
-                self.assertEqual(self.tracker.state, settings.WAIT_BEGIN)
-                self.assertEqual(sum(self.tracker.remain_cards.values()), 54)
-                self.assertTrue(all(not cards for cards in self.tracker.show_cards.values()))
-                self.feed(self.hand + row(["A", "K", "Q", "J", "ten"], .22, .37), 3, bottom=[])
-                self.assertEqual(self.tracker.state, settings.STARTED_RECORD_CARD)
-                self.assertEqual(sum(self.tracker.remain_cards.values()), 32)
-                self.assertEqual(self.tracker.show_cards["left"], [["A", "K", "Q", "J", "10"]])
+                with self.subTest(manual=manual):
+                    if manual:
+                        self.use_manual_layout()
+                    self.controller.reset()
+                    partial = row(["three", "four", "five"], .42, .76)
+                    self.feed(partial, 3, bottom=[])
+                    self.assertEqual(self.tracker.state, settings.STARTED_RECORD_CARD)
+                    self.assertEqual(sum(self.tracker.remain_cards.values()), 51)
+                    expanded = row(["three", "four", "five", "six", "seven", "eight", "nine", "ten"], .10, .76, .095, .04)
+                    self.feed(expanded, 3, bottom=[])
+                    self.assertEqual(sum(self.tracker.remain_cards.values()), 54 - 8)
+                    # 验证窄手牌扩展为宽手牌后，左右对手出牌在自动与手动布局下均能准确归属扣牌
+                    self.feed(expanded + row(["A", "K", "Q", "J", "ten"], .14, .37), 3, bottom=[])
+                    self.assertEqual(self.tracker.show_cards["left"], [["A", "K", "Q", "J", "10"]])
+                    self.assertEqual(sum(self.tracker.remain_cards.values()), 54 - 8 - 5)
 
     def test_bottom_count_or_class_changes_do_not_require_three_identical_cards(self) -> None:
         """底牌的一、二、三张及类别变化都只按存在性判断。"""
@@ -403,7 +406,7 @@ class RoundLifecycleTests(unittest.TestCase):
         self.controller.yolo_inferencer.detect_packed.assert_not_called()
 
     def test_before_bottom_appears_only_opening_tiles_are_inferred(self) -> None:
-        """仅底牌模式无底牌时始终保持二区；底牌与手牌模式先二区再五区探测，均不回退整图。"""
+        """仅底牌模式无底牌时保持二区等待；仅手牌模式开局前二区确认手牌后立即切五区记牌，均不回退整图。"""
         self.use_manual_layout()
         settings.SHOW_CURRENT_SCREENSHOT = True
         with patch.object(settings, "OPENING_TRIGGER", "bottom_only"):
@@ -413,15 +416,17 @@ class RoundLifecycleTests(unittest.TestCase):
             self.assertEqual(self.tracker.state, settings.WAIT_BEGIN)
             self.controller.yolo_inferencer.detect.assert_not_called()
             self.assertEqual(self.controller.last_performance['region_count'], 2.)
-        with patch.object(settings, "OPENING_TRIGGER", "bottom_or_hand"):
+        with patch.object(settings, "OPENING_TRIGGER", "hand_only"):
             self.controller.reset()
             self.controller.yolo_inferencer.reset_mock()
-            self.feed(self.hand, 1, bottom=[])
-            self.assertEqual(self.controller.last_performance['region_count'], 2.)
-            self.feed(self.hand, 5, bottom=[])
+            self.feed(self.hand, 2, bottom=[])
             self.assertEqual(self.tracker.state, settings.WAIT_BEGIN)
+            self.assertEqual(self.controller.last_performance['region_count'], 2.)
+            self.feed(self.hand, 1, bottom=[])
+            self.assertEqual(self.tracker.state, settings.STARTED_RECORD_CARD)
+            self.feed(self.hand, 1, bottom=[])
             self.controller.yolo_inferencer.detect.assert_not_called()
-            self.assertEqual(self.controller.yolo_inferencer.detect_packed.call_count, 6)
+            self.assertEqual(self.controller.yolo_inferencer.detect_packed.call_count, 4)
             self.assertEqual(self.controller.last_performance['region_count'], 5.)
             self.assertEqual(Image.open(BytesIO(self.controller.last_screenshot_jpeg)).size, PACKED_INPUT_SIZE)
 

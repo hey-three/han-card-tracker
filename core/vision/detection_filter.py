@@ -2,7 +2,7 @@
 
 from collections.abc import Collection, Sequence
 
-from core.frame_packing import Detection, overlap
+from core.types import Detection, overlap
 
 
 DUPLICATE_IOU = .65

@@ -5,7 +5,7 @@ from collections.abc import Mapping
 from PySide6.QtCore import QRect, Qt
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QResizeEvent, QPixmap
 from PySide6.QtWidgets import QDialog, QLabel, QSizePolicy, QVBoxLayout, QWidget
-from core.preview_regions import PACKED_PREVIEW_PREFIX, SEARCH_PREVIEW_PREFIX
+from core.layout.preview_regions import PACKED_PREVIEW_PREFIX, SEARCH_PREVIEW_PREFIX
 from ui.window_metrics import COMPACT_WINDOW_WIDTH
 
 

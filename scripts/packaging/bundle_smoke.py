@@ -22,7 +22,7 @@ def model_probe(device: str, results: Queue) -> None:
         from PIL import Image
         import onnxruntime as ort
         from config import settings
-        from core.yolo_inferencer import YoloInferencer
+        from core.vision.yolo_inferencer import YoloInferencer
         if device == 'cuda' and not torch.cuda.is_available():
             raise RuntimeError('本机CUDA不可用，不能将CPU回退当作GPU验收')
         if settings.CPU_ONLY_BUILD and torch.version.cuda is not None:

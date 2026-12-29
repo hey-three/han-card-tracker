@@ -10,8 +10,8 @@ import unittest
 from unittest.mock import Mock, patch
 
 from config import settings
-from core.diagnostic_state import tracker_snapshot
 from core.diagnostics import DiagnosticFrame, DiagnosticRecorder
+from core.diagnostics.state import tracker_snapshot
 from core.game_controller import GameController
 from core.games.doudizhu import DoudizhuTracker
 

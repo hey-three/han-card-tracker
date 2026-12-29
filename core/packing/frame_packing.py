@@ -5,87 +5,9 @@ from __future__ import annotations
 from collections.abc import Sequence
 from math import ceil, floor, isfinite
 
-from typing import cast
+from core.types import Box, Detection, Rect, YoloResult, overlap, read_detections
 
-from core.auto_layout import Box, YoloResult
-
-Rect = tuple[int, int, int, int]
 PACKED_CANVAS_SIZE = (640, 640)
-
-
-class Detection:
-    """保存像素坐标下的模型检测。
-
-    Attributes:
-        name: str，模型类别名。
-        bbox: Box，像素边界 (left, top, right, bottom)。
-        confidence: float，0~1 置信度。
-    """
-
-    def __init__(self, name: str, bbox: Box, confidence: float = 1.0) -> None:
-        """校验检测。
-
-        Args:
-            name: 非空模型类别名。
-            bbox: 四个有限数字组成的非空像素矩形。
-            confidence: 0~1 置信度，默认 1。
-
-        Raises:
-            TypeError: 参数类型错误。
-            ValueError: 坐标非有限、矩形为空或置信度越界。
-        Examples:
-            >>> Detection('A', (1., 2., 3., 4.)).name
-            'A'
-        """
-        if not isinstance(name, str) or not isinstance(bbox, (tuple, list)) or len(bbox) != 4:
-            raise TypeError("检测必须包含类别和四个坐标")
-        if any(type(v) not in (int, float) for v in (*bbox, confidence)):
-            raise TypeError("检测坐标及置信度必须是数字")
-        if not name or not all(isfinite(v) for v in (*bbox, confidence)):
-            raise ValueError("检测必须有限且类别非空")
-        if not (bbox[0] < bbox[2] and bbox[1] < bbox[3] and 0 <= confidence <= 1):
-            raise ValueError("检测矩形或置信度无效")
-        self.name = name
-        self.bbox: Box = (float(bbox[0]), float(bbox[1]), float(bbox[2]), float(bbox[3]))
-        self.confidence = float(confidence)
-
-
-def read_detections(raw: object | None) -> list[Detection]:
-    """读取模型画布坐标和置信度，跳过退化框并容忍浮点舍入误差。
-
-    Args:
-        raw: 当前帧 YOLO 兼容结果，None 表示未取得结果。
-
-    Returns:
-        已校验的有效检测；无结果时为空。
-    Raises:
-        ValueError: 模型框、类别及置信度数量不一致。
-    """
-    if raw is None:
-        return []
-    result = cast(YoloResult, raw)
-    if result.boxes is None:
-        return []
-    boxes = result.boxes.xyxy.cpu().tolist()
-    classes = result.boxes.cls.cpu().tolist()
-    confidence_tensor = getattr(result.boxes, "conf", None)
-    scores = confidence_tensor.cpu().tolist() if confidence_tensor is not None else [1.] * len(boxes)
-    if not len(boxes) == len(classes) == len(scores):
-        raise ValueError("检测输出长度不一致")
-    detections: list[Detection] = []
-    for box, class_id, score in zip(boxes, classes, scores):
-        if (not isinstance(box, (tuple, list)) or len(box) != 4
-                or any(type(v) not in (int, float) or not isfinite(v) for v in (*box, class_id, score))):
-            continue
-        x1, y1, x2, y2 = float(box[0]), float(box[1]), float(box[2]), float(box[3])
-        conf = float(score)
-        if not (x1 < x2 and y1 < y2 and -1e-6 <= conf <= 1.0 + 1e-6):
-            continue
-        label = result.names.get(int(class_id), "") if isinstance(result.names, dict) else result.names[int(class_id)]
-        if not isinstance(label, str) or not label:
-            continue
-        detections.append(Detection(label, (x1, y1, x2, y2), min(1.0, max(0.0, conf))))
-    return detections
 
 
 class Tile:
@@ -174,26 +96,6 @@ class Tile:
         sx, sy = (c-a)/self.render_size[0], (d-b)/self.render_size[1]
         return ((box[0]-self.x)*sx+a, (box[1]-self.y)*sy+b,
                 (box[2]-self.x)*sx+a, (box[3]-self.y)*sy+b)
-
-
-def overlap(a: Box, b: Box, *, smaller: bool = False) -> float:
-    """计算 IoU 或交集/较小面积。
-
-    Args:
-        a: 已校验的非空像素矩形。
-        b: 已校验的非空像素矩形。
-        smaller: 为 True 时使用较小面积作分母，默认计算 IoU。
-
-    Returns:
-        0~1 的重叠比例；仅供已校验的内部检测使用。
-    Examples:
-        >>> overlap((0., 0., 2., 2.), (0., 0., 2., 2.))
-        1.0
-    """
-    intersection = max(0., min(a[2], b[2]) - max(a[0], b[0])) * max(0., min(a[3], b[3]) - max(a[1], b[1]))
-    aa = (a[2] - a[0]) * (a[3] - a[1])
-    bb = (b[2] - b[0]) * (b[3] - b[1])
-    return intersection / (min(aa, bb) if smaller else aa + bb - intersection)
 
 
 def _covers_fragment(whole: Detection, fragment: Detection) -> bool:

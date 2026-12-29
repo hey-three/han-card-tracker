@@ -15,11 +15,11 @@ from PIL import Image
 
 from config import settings
 from core.diagnostics import DiagnosticFrame, DiagnosticLimits, DiagnosticRecorder
-from core.diagnostic_storage import DailyLog, SessionStorage, StorageLimitError, _replace_with_retry
-from core.diagnostic_state import tracker_snapshot, decision_reasons
-from core.frame_packing import Detection
+from core.diagnostics.state import decision_reasons, tracker_snapshot
+from core.diagnostics.storage import DailyLog, SessionStorage, StorageLimitError, _replace_with_retry
 from core.games.doudizhu import DoudizhuTracker
-from core.packed_pipeline import PackedPipeline
+from core.packing.packed_pipeline import PackedPipeline
+from core.types import Detection
 from test_packed_pipeline import raw_result
 
 
@@ -238,7 +238,7 @@ class DiagnosticTests(unittest.TestCase):
                 raise error
             return original(source, target)
 
-        with patch.object(Path, 'replace', locked_replace), patch('core.diagnostic_storage.time.sleep') as sleep:
+        with patch.object(Path, 'replace', locked_replace), patch('core.diagnostics.storage.time.sleep') as sleep:
             recorder.set_enabled(True)
             self.frame(recorder).finish({})
             self.assertTrue(recorder.stop(2))
@@ -276,7 +276,7 @@ class DiagnosticTests(unittest.TestCase):
                 raise error
             return original(source, target)
 
-        with patch.object(Path, 'replace', denied_replace), patch('core.diagnostic_storage.time.sleep') as sleep:
+        with patch.object(Path, 'replace', denied_replace), patch('core.diagnostics.storage.time.sleep') as sleep:
             recorder.set_enabled(True)
             self.frame(recorder).finish({})
             self.assertTrue(recorder.stop(2))
@@ -291,7 +291,7 @@ class DiagnosticTests(unittest.TestCase):
         """非Windows占用错误立即报告，不把磁盘满或其他故障当成暂态。"""
         for error in (OSError('disk full'), PermissionError('non-Windows permission error')):
             with self.subTest(error=error), patch.object(Path, 'replace', side_effect=error) as replace:
-                with patch('core.diagnostic_storage.time.sleep') as sleep:
+                with patch('core.diagnostics.storage.time.sleep') as sleep:
                     with self.assertRaises(OSError):
                         _replace_with_retry(self.base/'source', self.base/'target')
                 self.assertEqual(replace.call_count, 1)
@@ -330,7 +330,7 @@ class DiagnosticTests(unittest.TestCase):
             closed = True
 
         try:
-            with patch('core.diagnostic_storage.time.sleep', side_effect=release_reader) as sleep:
+            with patch('core.diagnostics.storage.time.sleep', side_effect=release_reader) as sleep:
                 _replace_with_retry(source, target)
             self.assertEqual(sleep.call_count, 1)
             self.assertEqual(target.read_text(encoding='utf-8'), 'new')
@@ -342,7 +342,7 @@ class DiagnosticTests(unittest.TestCase):
     def test_storage_init_failure_does_not_throw_into_producer(self) -> None:
         """诊断目录不可写时通过状态报告，识别调用方不收到磁盘异常。"""
         recorder = self.recorder()
-        with patch('core.diagnostics.SessionStorage', side_effect=OSError('permission denied')):
+        with patch('core.diagnostics.recorder.SessionStorage', side_effect=OSError('permission denied')):
             recorder.set_enabled(True)
             self.assertTrue(recorder.stop(2))
         self.assertEqual(recorder.status()['state'], 'paused')

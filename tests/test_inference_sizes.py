@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from PIL import Image
-from core.model_input import ModelInput
+from core.vision.model_input import ModelInput
 
 
 class InferenceSizeTests(unittest.TestCase):
@@ -19,7 +19,7 @@ class InferenceSizeTests(unittest.TestCase):
         torch_stub.cuda = SimpleNamespace(synchronize=Mock())
         yolo_stub = ModuleType('ultralytics')
         yolo_stub.YOLO = object
-        spec = importlib.util.spec_from_file_location('_v43_yolo_contract', Path(__file__).parents[1]/'core/yolo_inferencer.py')
+        spec = importlib.util.spec_from_file_location('_v43_yolo_contract', Path(__file__).parents[1]/'core/vision/yolo_inferencer.py')
         module = importlib.util.module_from_spec(spec)
         with patch.dict('sys.modules', {'torch': torch_stub, 'ultralytics': yolo_stub}):
             spec.loader.exec_module(module)

@@ -7,9 +7,9 @@ from unittest.mock import Mock, patch
 from PIL import Image
 
 from config import settings
-from core.auto_layout import AutoLayoutAnalyzer, CardBox, LayoutObservation, REGIONS, read_yolo_boxes
 from core.game_controller import GameController
 from core.games.doudizhu import DoudizhuTracker
+from core.layout.auto_layout import AutoLayoutAnalyzer, CardBox, LayoutObservation, REGIONS, read_yolo_boxes
 
 
 def row(names: Sequence[str], x: float, y: float, step: float = .04, height: float = .045) -> list[CardBox]:
@@ -78,7 +78,7 @@ class AutoLayoutTests(unittest.TestCase):
 
     def test_manual_reading_order_uses_left_edges_and_preserves_wrapped_rows(self) -> None:
         """手动分区中宽框右沿越过邻牌时仍依照左沿顺序读取。"""
-        from core.layout_analyzer import LayoutAnalyzer
+        from core.layout.layout_analyzer import LayoutAnalyzer
         analyzer = LayoutAnalyzer({'window_title': 'test', 'layout': {}})
         detections = [
             {'name': '10', 'bbox': (5, 42, 18, 62)},
@@ -275,7 +275,7 @@ class AutoLayoutTests(unittest.TestCase):
         ), patch("core.game_controller.ScreenCapture") as capture:
             capture.return_value.capture_window.return_value = Image.new("RGB", (1000, 800))
             controller = GameController("Auto")
-        from core.frame_packing import Detection
+        from core.types import Detection
         from test_packed_pipeline import raw_result
         detections = [Detection(card.name, tuple(value*(1000 if i % 2 == 0 else 800)
                                                 for i, value in enumerate(card.bbox))) for card in self.cards]
@@ -307,7 +307,7 @@ class AutoLayoutTests(unittest.TestCase):
         ), patch("core.game_controller.ScreenCapture") as capture:
             capture.return_value.capture_window.return_value = Image.new("RGB", (1000, 800))
             controller = GameController("Auto")
-            from core.frame_packing import Detection
+            from core.types import Detection
             from test_packed_pipeline import raw_result
             bottom_only = [Detection("A", (430., 80., 465., 108.))]
             controller.yolo_inferencer.detect.return_value = (raw_result(bottom_only), 1.)

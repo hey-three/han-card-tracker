@@ -11,8 +11,8 @@ from unittest.mock import patch
 
 from PIL import Image
 
-from core.diagnostic_storage import SessionStorage, StorageLimitError
 from core.diagnostics import DiagnosticLimits, DiagnosticRecorder
+from core.diagnostics.storage import SessionStorage, StorageLimitError
 
 
 class DiagnosticRoundTests(unittest.TestCase):

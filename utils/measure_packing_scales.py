@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 from statistics import median
 
-from core.packed_pipeline import read_detections
+from core.types import read_detections
 
 
 def measure(images: Sequence[Path], model_path: Path, layout: Mapping[str, Sequence[float]]) -> dict[str, object]:

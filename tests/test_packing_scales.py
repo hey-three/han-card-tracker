@@ -2,9 +2,9 @@
 
 import unittest
 
-from core.frame_packing import Detection
-from core.packed_pipeline import PackedPipeline
-from core.packing_scales import AdaptivePackingScales
+from core.packing.packed_pipeline import PackedPipeline
+from core.packing.packing_scales import AdaptivePackingScales
+from core.types import Detection
 from config.packing_profile import INITIAL_REGION_SCALES
 
 
@@ -109,7 +109,7 @@ class PackingScaleTests(unittest.TestCase):
         """拼图尺度学习前先过滤大小王内嵌误检J，不把小字母框当普通牌高度。"""
         from unittest.mock import Mock
         from PIL import Image
-        from core.square_packing import make_square_plan
+        from core.packing.square_packing import make_square_plan
         from test_packed_pipeline import raw_result
         pipeline = PackedPipeline()
         detector = Mock()

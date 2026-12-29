@@ -14,7 +14,7 @@ from PySide6.QtGui import QColor, QPainter, QPaintEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
 
-from core.packed_pipeline import PackedPipeline
+from core.packing.packed_pipeline import PackedPipeline
 from ui.screenshot_preview import ScreenshotPreviewDialog
 
 COLORS = ((255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0))
@@ -48,9 +48,9 @@ class CaptureIntegrityTests(unittest.TestCase):
 
     def test_unselected_window_never_matches_an_unrelated_desktop_window(self) -> None:
         """未选择窗口时直接返回未知，不以空条件查找任意窗口。"""
-        from core.screen_capture import ScreenCapture
+        from core.vision.screen_capture import ScreenCapture
 
-        with patch('core.screen_capture.win32gui.FindWindow') as find:
+        with patch('core.vision.screen_capture.win32gui.FindWindow') as find:
             for title in (None, ''):
                 capture = ScreenCapture(title)
                 self.assertIsNone(capture.capture_window())
@@ -114,7 +114,7 @@ class CaptureIntegrityTests(unittest.TestCase):
                          '显式windows平台下核对真实桌面截图')
     def test_native_capture_contains_entire_marked_window(self) -> None:
         """真实窗口四角均能进入原始截图，排除DPI坐标裁掉部分客户区。"""
-        from core.screen_capture import ScreenCapture
+        from core.vision.screen_capture import ScreenCapture
 
         class MarkedWindow(QWidget):
             """固定四角颜色的可控原始窗口。"""
@@ -148,7 +148,7 @@ class CaptureIntegrityTests(unittest.TestCase):
             for point,color in zip(points,COLORS):
                 self.assertEqual(image.getpixel(point), color)
             for returned in (0,1):
-                with patch('core.screen_capture.ctypes.windll.user32.PrintWindow',return_value=returned):
+                with patch('core.vision.screen_capture.ctypes.windll.user32.PrintWindow',return_value=returned):
                     image = capture.capture_window()
                     self.assertEqual(capture.last_capture_method,'desktop')
                     for point,color in zip(points,COLORS):

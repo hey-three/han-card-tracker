@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import patch
 
 from config import settings
-from core.auto_layout import AutoLayoutAnalyzer, CardBox, LayoutObservation, group_rows
+from core.layout.auto_layout import AutoLayoutAnalyzer, CardBox, LayoutObservation, group_rows
 from core.games.doudizhu import DoudizhuTracker
 
 

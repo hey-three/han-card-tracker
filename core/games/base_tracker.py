@@ -224,6 +224,9 @@ class BaseCardTracker(ABC):
         """
         ...
 
+    def on_recording_frame(self) -> None:
+        """记牌阶段每帧扩展钩子（如仅手牌模式下的手牌超集增量补扣）；默认无操作。"""
+
     def _is_valid_play(self, cards: Sequence[str]) -> bool:
         """校验单手出牌是否符合游戏规则；子类可覆盖以过滤残缺检测。
 
@@ -315,6 +318,7 @@ class BaseCardTracker(ABC):
                 self.state = STARTED_RECORD_CARD
 
         if self.state == STARTED_RECORD_CARD:
+            self.on_recording_frame()
             self._process_all_played_zones()
 
     def get_cards_number(

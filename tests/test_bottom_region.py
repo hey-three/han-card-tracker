@@ -4,9 +4,9 @@ import json
 from pathlib import Path
 import unittest
 
-from core.auto_layout import AutoLayoutAnalyzer, CardBox
-from core.bottom_region import BottomRegion
-from core.preview_regions import preview_regions
+from core.layout.auto_layout import AutoLayoutAnalyzer, CardBox
+from core.layout.bottom_region import BottomRegion
+from core.layout.preview_regions import preview_regions
 from test_auto_layout import opening
 
 

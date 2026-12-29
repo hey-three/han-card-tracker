@@ -6,7 +6,7 @@ from unittest.mock import Mock, patch
 
 from config import settings
 from core.game_controller import GameController
-from core.packed_pipeline import PackedPipeline
+from core.packing.packed_pipeline import PackedPipeline
 
 
 class ControllerTests(unittest.TestCase):
@@ -125,7 +125,7 @@ class ControllerTests(unittest.TestCase):
 
     def test_device_switch_resets_tracker_and_auto_layout(self) -> None:
         """切换推理设备成功后须与模型切换一致重置牌局与自动布局。"""
-        from core.auto_layout import AutoLayoutAnalyzer
+        from core.layout.auto_layout import AutoLayoutAnalyzer
         old_tracker = self.controller.tracker
         analyzer = AutoLayoutAnalyzer()
         analyzer.ready = True
@@ -148,7 +148,7 @@ class ControllerTests(unittest.TestCase):
             'landlord_cards': [.35, .02, .65, .20], 'player_hand': [.05, .7, .95, .95],
             'player_played': [.3, .4, .7, .6], 'opponent_left': [.05, .2, .3, .4],
             'opponent_right': [.7, .2, .95, .4]}}
-        from core.layout_analyzer import LayoutAnalyzer
+        from core.layout.layout_analyzer import LayoutAnalyzer
         self.controller.layout_analyzer = LayoutAnalyzer(self.controller.layout_config)
         self.controller.screen_capture.capture_window.return_value = Image.new('RGB', (1000, 800))
         raw = Mock()

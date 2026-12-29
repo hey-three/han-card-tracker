@@ -4,7 +4,7 @@ from collections import Counter
 from copy import deepcopy
 from typing import cast
 
-from core.base_tracker import BaseCardTracker
+from core.games.base_tracker import BaseCardTracker
 
 
 def tracker_snapshot(tracker: BaseCardTracker) -> dict[str, object]:
@@ -55,6 +55,8 @@ def decision_reasons(before: dict[str, object], after: dict[str, object], data: 
                        'required': required})
     if before['state'] != 2 and after['state'] == 2:
         result.append({'code': 'initial_hand_deducted', 'cards': after['initial_hand']})
+    elif before['state'] == 2 and after['state'] == 2 and before.get('initial_hand') != after.get('initial_hand'):
+        result.append({'code': 'initial_hand_expanded', 'cards': after['initial_hand']})
     if not before['awaiting_next_round'] and after['awaiting_next_round']:
         result.append({'code': 'round_ended_waiting', 'reason': after['round_end_reason']})
     old = cast(dict[str, int], before['remain_cards'])

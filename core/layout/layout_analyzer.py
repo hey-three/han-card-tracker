@@ -12,7 +12,7 @@ from math import isfinite
 from typing import Dict, List, Tuple, cast
 
 from config.settings import LayoutConfig
-from core.auto_layout import YoloResult
+from core.types import YoloResult
 
 class LayoutAnalyzer:
     """基于几何坐标的布局解析与框过滤排序工具。

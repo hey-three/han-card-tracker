@@ -9,11 +9,11 @@ from typing import TYPE_CHECKING, Protocol, cast
 
 from PIL import Image
 
-from core.auto_layout import Box
-from core.detection_filter import resolve_duplicate_detections
-from core.frame_packing import Detection, PackingPlan, read_detections
-from core.square_packing import make_square_plan, make_rect_plan, plan_metrics
-from core.packing_scales import AdaptivePackingScales
+from core.packing.frame_packing import PackingPlan
+from core.packing.packing_scales import AdaptivePackingScales
+from core.packing.square_packing import make_rect_plan, make_square_plan, plan_metrics
+from core.types import Box, Detection, read_detections
+from core.vision.detection_filter import resolve_duplicate_detections
 
 if TYPE_CHECKING:
     from core.diagnostics import DiagnosticFrame

@@ -10,7 +10,8 @@ from collections.abc import Sequence
 from itertools import product
 from math import ceil, floor, isfinite, sqrt
 
-from core.frame_packing import Box, PACKED_CANVAS_SIZE, PackingPlan, Rect, Tile
+from core.packing.frame_packing import PACKED_CANVAS_SIZE, PackingPlan, Tile
+from core.types import Box, Rect
 
 
 def _area(rect: Rect) -> int:

@@ -3,9 +3,10 @@
 from collections.abc import Mapping, Sequence
 from typing import cast
 
-from core.auto_layout import Box, CardBox
-from core.frame_packing import PackingPlan, Rect
-from core.square_packing import _source_rects
+from core.layout.auto_layout import CardBox
+from core.packing.frame_packing import PackingPlan
+from core.packing.square_packing import _source_rects
+from core.types import Box, Rect
 
 
 PACKED_PREVIEW_PREFIX = 'packed:'

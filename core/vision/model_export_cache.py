@@ -9,7 +9,7 @@ import shutil
 import tempfile
 import os
 
-from core.model_input import ModelInput
+from core.vision.model_input import ModelInput
 
 
 def file_digest(path: Path) -> str:

@@ -19,7 +19,7 @@
 
 当前仅维护Windows斗地主，不合并够级逻辑；设置页不提供游戏选择，推理链固定使用doudizhu；TRACKER_REGISTRY只启用doudizhu，新增YAML不等于新增游戏支持。Android和第三方APK分析是独立工程，不把第三方代码/权重/图片复制进来。
 
-入口main.py建立QApplication、样式和CardUI，必须保留multiprocessing.freeze_support。主链：ui/main_window.py → inference_process.py → controller_process.py → game_controller.py → 布局/Tracker/YOLO/截图。设置由ui/settings_controller.py协调，协议在core/inference_protocol.py。
+入口main.py建立QApplication、样式和CardUI，必须保留multiprocessing.freeze_support。主链：ui/main_window.py → core/inference_process.py → core/controller_process.py → core/game_controller.py → core/{layout,games,vision,packing,diagnostics}。共享零依赖几何/检测类型位于core/types.py；设置由ui/settings_controller.py协调，协议在core/inference_protocol.py。
 
 ## 4. 进程与协议硬约束
 
@@ -31,26 +31,26 @@
 
 ## 5. 记牌契约
 
-- 开局与稳定确认统一遵循设置FRAME_LENGTH（无硬编码两帧），并受配置opening_trigger/OPENING_TRIGGER（缺省bottom_only仅底牌，可选bottom_or_hand底牌与手牌）控制：有底牌主通道要求底牌区连续FRAME_LENGTH帧有任意牌（不比较牌面或张数）进HAS_STARTED，非空合法手牌连续FRAME_LENGTH帧一致后首扣进STARTED_RECORD_CARD（不限17/20张，空手牌不能通过）。仅在opening_trigger为bottom_or_hand时启用无底牌守恒兜底通道（底牌过小漏检时）：地主系支持手牌稳定20张、或秒出首手后剩余手牌与本家出牌均稳定满FRAME_LENGTH帧且张数和为20（含曾见单帧合法20张及对应差集本家出牌、随后剩余手牌稳满FRAME_LENGTH帧的子集印证）；农民系支持稳定17张（或秒跟首手后剩余手牌与本家出牌均稳定且和为17）且上/下家出牌非空稳定满FRAME_LENGTH帧（叫地主单有17张无对手出牌不提前扣牌）。空/未知/暂停中断开局计数；首扣后无17→20事后补扣。
-- remain_cards只排除本家首次确认手牌及已确认的对手出牌。本家后续任何出牌只记历史，不补扣、不重扣、不反推初始手牌；用户已明确撤回累计出牌补扣。底牌不另扣。has_found_empty需连续FRAME_LENGTH帧全空，维护连续两手相同牌的空区过渡；has_seen_empty_frame在出现至少1帧明确已知为空时立即置真（未知帧不置真），并与同牌重出独立解耦。出牌确认及无底牌兜底出牌门禁均须通过斗地主合法牌型校验（总张数≤20，含四带二两单/两对、单顺/连对/飞机等，由core/games/doudizhu.py#is_valid_doudizhu_play校验）；仅在自上一手以来从未出现任何明确空帧（has_seen_empty_frame为False）时，上一手的真子集视为边缘漏检闪烁不重复扣牌，超集补全仅更新原记录并补扣差集；一旦出现过至少1帧明确空帧，后续稳定新牌组不再走真子集/超集归并。
+- 开局与稳定确认统一遵循设置FRAME_LENGTH（无硬编码两帧），并受配置opening_trigger/OPENING_TRIGGER（缺省bottom_only仅底牌，可选hand_only仅手牌；旧配置bottom_or_hand启动平滑兼容为hand_only）控制：bottom_only模式要求底牌区连续FRAME_LENGTH帧有任意牌（不比较牌面或张数）进HAS_STARTED，非空合法手牌连续FRAME_LENGTH帧一致后首扣进STARTED_RECORD_CARD（不限17/20张，空手牌不能通过，首扣后无17→20补扣）；hand_only模式不依赖底牌、不设17/20张门槛，只要非空合法手牌（总张数≤20）连续FRAME_LENGTH帧稳定即直接开局并扣除该手牌进STARTED_RECORD_CARD，且本局记牌期间若后续稳定合法手牌为已扣手牌的真超集（原已扣手牌为新稳定手牌的真子集，如345→345678910或叫地主17张升为地主20张，由core/games/doudizhu_rules.py#compute_hand_superset_diff判定），仅补扣新增差集并更新_initial_hand，绝不重复扣旧牌；子集或非超集手牌变化不扣牌。空/未知/暂停中断开局计数。
+- remain_cards排除本家已确认初始手牌（hand_only含同局真超集增量补扣）及已确认的对手出牌。本家后续任何出牌只记历史，不按出牌反推或补扣初始手牌。底牌不另扣。has_found_empty需连续FRAME_LENGTH帧全空，维护连续两手相同牌的空区过渡；has_seen_empty_frame在出现至少1帧明确已知为空时立即置真（未知帧不置真），并与同牌重出独立解耦。出牌确认须通过斗地主合法牌型校验（总张数≤20，含四带二两单/两对、单顺/连对/飞机等，由core/games/doudizhu_rules.py#is_valid_doudizhu_play校验）；仅在自上一手以来从未出现任何明确空帧（has_seen_empty_frame为False）时，上一手的真子集视为边缘漏检闪烁不重复扣牌，超集补全仅更新原记录并补扣差集；一旦出现过至少1帧明确空帧，后续稳定新牌组不再走真子集/超集归并。
 - frame_caches只保留最新阈值帧；阈值变小时下一帧即可确认，变大需等足够帧。
 - 连续确认与已记录牌组比较使用Counter，比较牌点及张数而非排列；显示保持画面阅读顺序，先上行再下行、每行从左到右。自动布局as_boxes复用group_rows，不能再按类别名排序输出；手动布局按框左沿排序。空区过渡仍控制连续相同牌组的再次确认。
-- 底牌区无牌但本家手牌区仍有牌时继续记牌；底牌和本家手牌都已知为空连续max(3,FRAME_LENGTH)帧且持续RESET_TIME秒才内部结束。同帧模型复查只算一次。未知、截图失败、暂停/恢复中断累计。
-- begin_waiting保留remain_cards/show_cards，直至下一局按FRAME_LENGTH确认有底牌或无底牌守恒开局才刷新。显式reset立即清空。不按某家零张或底牌牌面变化额外结束；全图空检测仍须通过双区域空帧门槛。
+- bottom_only模式下底牌区无牌但本家手牌区仍有牌时继续记牌，底牌和本家手牌都已知为空连续max(3,FRAME_LENGTH)帧且持续RESET_TIME秒才内部结束；hand_only模式下不依赖底牌存在性，本家手牌区已知为空连续max(3,FRAME_LENGTH)帧且持续RESET_TIME秒即内部结束（结束前当帧出牌仍先完成确认记录）。同帧模型复查只算一次。未知、截图失败、暂停/恢复中断累计。
+- begin_waiting保留remain_cards/show_cards，直至下一局按当前opening_trigger与FRAME_LENGTH确认开局才刷新。显式reset立即清空。不按某家零张或底牌牌面变化额外结束。
 - 缺区域键是未知，有键空列表才是已知为空。未知清该区确认缓存、保留出牌与空帧历史；未观测区不能补成空区。
 
 ## 6. 布局、拼图与尺度
 
 - 自动mode:auto仅需窗口标题和空layout，始终整图。按行组成完整牌组、合并相邻行后归属；短末行不能因初始评分被拆给本家，多重集排序防换行重复扣。回归fixture为tests/fixtures/right_wrapped_play.json。
-- core/bottom_region.py独立判断底牌：检测框中心在横向15%～85%、纵向初搜0～25%内即为候选，不依赖手牌中心、宽高或牌面。高度提议=各候选下沿加半框高的最大值，封顶25%；连续FRAME_LENGTH帧提议差≤屏高3%时取最大值锁定，本局不因少牌/空帧/未知而收缩。学习不增加推理或阻塞业务门禁；同帧校准转跟踪只能推进一次。截图尺寸改变仅重学底牌框，长宽比>5%仍按原契约重学全局几何并保留牌账；新局/布局/显式重置也清学习。顶部计数栏误检与搜索范围外布局仍不保证。
-- 自动几何initial是定位通知，Controller不得直接初始化扣牌。底牌不要求三张，也不作必需几何锚点；底牌漏检时允许凭至少2张稳定下部手牌先完成几何定位以支持无底牌兜底开局。中央翻牌不等于上方底牌到位。
+- core/layout/bottom_region.py独立判断底牌：检测框中心在横向15%～85%、纵向初搜0～25%内即为候选，不依赖手牌中心、宽高或牌面。高度提议=各候选下沿加半框高的最大值，封顶25%；连续FRAME_LENGTH帧提议差≤屏高3%时取最大值锁定，本局不因少牌/空帧/未知而收缩。学习不增加推理或阻塞业务门禁；同帧校准转跟踪只能推进一次。截图尺寸改变仅重学底牌框，长宽比>5%仍按原契约重学全局几何并保留牌账；新局/布局/显式重置也清学习。顶部计数栏误检与搜索范围外布局仍不保证。
+- 自动几何initial是定位通知，Controller不得直接初始化扣牌。底牌不要求三张，也不作必需几何锚点；无底牌时允许凭至少2张稳定下部手牌先完成几何定位以支持仅手牌开局，且局部窄手牌后续扩充为更宽合法超集时同步扩展横向参照宽度（出牌减少不收缩）。中央翻牌不等于上方底牌到位。
 - 自动长宽比变化超过5%只重学几何，保留本局历史；未知/歧义暂停，不保证中途恢复或所有皮肤兼容。
 - 旧布局缺mode视manual。PACKED_INFERENCE/packed_inference是所有手动布局共用的布尔偏好，缺省true；自动不受影响，切手动原图/拼图不重扣牌。
-- 手动拼图WAIT_BEGIN/HAS_STARTED在仅底牌模式、空桌面或已有底牌时只拼底牌+手牌二区；仅在opening_trigger为bottom_or_hand且无底牌但已检出至少2张本家手牌时扩为五区拼图以探测出牌支持兜底开局；首扣进入STARTED_RECORD_CARD后持续拼五区，以支持双区域结束判断。手动拼图全程仅执行拼图推理，不做同帧整图回退或原图复查；拼图异常时返回未知等待下一帧。
+- 手动拼图WAIT_BEGIN/HAS_STARTED统一只拼底牌+手牌二区；进入STARTED_RECORD_CARD后持续拼五区。手动拼图全程仅执行拼图推理，不做同帧整图回退或原图复查；拼图异常时返回未知等待下一帧。
 - 用户框就是源边界，向内取整，只用1e-7像素误差容差；不向四周或下沿扩框，不为框外牌补救。内部保护重叠也只在原框内。
 - Tile.source_region区分人工边界与内部切口。落在图块灰缝中的伪框与紧贴内部切口线的残片直接忽略（由相邻重叠裁片里的完整画面负责识别），绝不整帧作废；人工边缘可接受但有完整副本时仍优先去重。按原位置/类别去重，不能按牌点去重。
-- core/model_input.py在加载所选best.pt时读取同目录model_config.yaml，width/height为正的32倍数、resize:letterbox、rect:false；新增模型必须附带该文件，已有非法文件报错，仅缺文件旧模型兼容768×480画布。正式拼图使用所选模型的实际像素(W,H)，不是仅比例固定；config/packing_profile.py保留后备尺寸、阶段区域及INITIAL_REGION_SCALES。初值底牌1.652110、手牌0.703958、上下家约1、本家出牌0.836045；不在无底牌时试探放大。
-- core/packing_scales.py复用当前检测框学习普通单牌高度，排除大小王长框。三帧最高/最低≤1.2确认，10%迟滞、权重0.25～8；测准底牌和参照后优先出牌、其次手牌，底牌目标多12%。未知/空区中断未确认测量。
+- core/vision/model_input.py在加载所选best.pt时读取同目录model_config.yaml，width/height为正的32倍数、resize:letterbox、rect:false；新增模型必须附带该文件，已有非法文件报错，仅缺文件旧模型兼容768×480画布。正式拼图使用所选模型的实际像素(W,H)，不是仅比例固定；config/packing_profile.py保留后备尺寸、阶段区域及INITIAL_REGION_SCALES。初值底牌1.652110、手牌0.703958、上下家约1、本家出牌0.836045；不在无底牌时试探放大。
+- core/packing/packing_scales.py复用当前检测框学习普通单牌高度，排除大小王长框。三帧最高/最低≤1.2确认，10%迟滞、权重0.25～8；测准底牌和参照后优先出牌、其次手牌，底牌目标多12%。未知/空区中断未确认测量。
 - 布局、截图尺寸、模型、显式重置和检测方式切换隔离学习，二区→四区保留参照。规划缓存只存几何和画布，每帧重新识别；不旋转、不拉伸裁片。make_square_plan是历史/对照接口，正式用加权make_rect_plan。
 
 ## 7. 配置、UI与资源
@@ -59,7 +59,7 @@
 - 后端成功回执后保存并刷新；后端失败保留旧组件，保存失败停止检测并提示重启。故障时允许修正持久化参数供新进程使用。
 - SettingsController按请求保存设置字段及待确认值；完整诊断开关回显优先该字段最新在途选择，其他设置刷新、较早回执和重开设置不得用旧持久值覆盖。对应请求失败后回退已确认值。预览仅发送SHOW_CURRENT_SCREENSHOT，完整诊断仅发送FULL_DIAGNOSTICS，二者不相互启停。
 - 设置页所有布尔项使用滑动开关，持久化配置键保持不变；其他有多个取值的设置继续使用下拉框。预览偏好先保存/更新UI，再同步传图。点叉/Esc持久化关闭，退出主程序仅隐藏。实际预览、终端日志和完整诊断三项功能独立，完整诊断为推理运行证据的唯一图片保存入口；手动布局编辑参考图为独立本机缓存。
-- 设置标签顺序为基本、高级、赞赏、关于；基本设置从上到下依次包含开局触发（仅底牌/底牌与手牌，缺省bottom_only，置顶第一行）、布局方式、界面排列（上下排列/左右排列）、YOLO 模型、YOLO 设备、窗口置顶、显示出牌记录、显示状态提示、显示识别耗时。布局先选择“自动布局/手动框选”，下方缩进的无标题QGroupBox以系统窗口底色和中性边框区分二级配置：自动/手动分别列出各自已保存的命名布局，且容器及QStackedWidget垂直策略固定为Fixed（设置窗口仅限minWidth=680，不覆盖布局最小高度），防止较矮屏幕压缩变扁。自动布局新建时在紧凑AutoLayoutDialog选择完整窗口标题并命名，支持编辑/删除，始终整图；手动仍可选拼图/原图。用户点模式立即提交对应模式上次使用项，配置刷新只同步显示不发请求；没有布局明确提示新建，不提交占位项。last_layouts按auto/manual记录上次成功使用名，与current_layout同次原子保存；后台失败恢复实际模式，删除清理失效历史，旧配置回退同模式当前项/首项。高级设置依次为识别置信度（0.4～0.8，步长0.05）、检测间隔、结束等待时长、确认帧数、YOLO 实时预览、布局参考图张数（layout_reference_limit/LAYOUT_REFERENCE_LIMIT，5～10张，缺省10）、输出调试日志、完整诊断和诊断磁盘上限；数值下拉控件在设置行右侧对齐，诊断磁盘上限输入框保持紧凑宽度。赞赏页只显示images/QR.png，由ResponsiveImageLabel按屏幕devicePixelRatioF以物理像素等比例高清缩放并保留二维码可扫描性。
+- 设置标签顺序为基本、高级、赞赏、关于；基本设置从上到下依次包含开局触发（仅底牌/仅手牌，缺省bottom_only，置顶第一行）、布局方式、界面排列（上下排列/左右排列）、YOLO 模型、YOLO 设备、窗口置顶、显示出牌记录、显示状态提示、显示识别耗时。布局先选择“自动布局/手动框选”，下方缩进的无标题QGroupBox以系统窗口底色和中性边框区分二级配置：自动/手动分别列出各自已保存的命名布局，且容器及QStackedWidget垂直策略固定为Fixed（设置窗口仅限minWidth=680，不覆盖布局最小高度），防止较矮屏幕压缩变扁。自动布局新建时在紧凑AutoLayoutDialog选择完整窗口标题并命名，支持编辑/删除，始终整图；手动仍可选拼图/原图。用户点模式立即提交对应模式上次使用项，配置刷新只同步显示不发请求；没有布局明确提示新建，不提交占位项。last_layouts按auto/manual记录上次成功使用名，与current_layout同次原子保存；后台失败恢复实际模式，删除清理失效历史，旧配置回退同模式当前项/首项。高级设置依次为识别置信度（0.4～0.8，步长0.05）、检测间隔、结束等待时长、确认帧数、YOLO 实时预览、布局参考图张数（layout_reference_limit/LAYOUT_REFERENCE_LIMIT，5～10张，缺省10）、输出调试日志、完整诊断和诊断磁盘上限；数值下拉控件在设置行右侧对齐，诊断磁盘上限输入框保持紧凑宽度。赞赏页只显示images/QR.png，由ResponsiveImageLabel按屏幕devicePixelRatioF以物理像素等比例高清缩放并保留二维码可扫描性。
 - 自动和手动布局下拉项右侧依次为细线编辑/垃圾桶图标，悬停提示“编辑/删除”，支持F2/Delete；视图showEvent在Qt弹出容器安装过滤器后重新安装自己的视口事件过滤器，优先接管图标按下/松开，避免QComboBox提前消费松开事件；普通条目仍由Qt选择。图标松开后收起列表，再由子QTimer运行操作，不误切换布局。移除手动刷新按钮；新建与按名称编辑分开，保存后自动刷新，用户再次选择同一项也会重交完整配置。
 - 编辑器参考图由utils/layout_editor/reference_store.py保存在CONFIG_PATH同目录layout_previews/<名称哈希>/下，按拍摄序号递增存为PNG并内嵌名称/窗口身份，每个布局按FIFO保留最多LAYOUT_REFERENCE_LIMIT（5～10，缺省10）张（超出自动删最早一张），兼容读取并无缝迁移旧版单张<哈希>.png，删除布局同步清理缓存，原子写入并Git忽略，不进入诊断配额或推理链。重开直接加载已保存参考图（默认展示最新一张）并叠加YAML已保存的五区，支持按钮及左右方向键切换参考图且保留框选区域叠加核对；旧布局无缓存需补截一次。同窗重截追加参考图并立即落盘原布局缓存，新建/改目标/另存名称在保存成功后建立关联；换窗口清空旧参考图和旧框选；缓存失败保留草稿并提示。编辑器不按图像尺寸resize或居中，画布直接按当前视口缩放，用户仍可手动改窗口大小。同名编辑直接覆盖，另存为已存在名称需确认；保存失败保留草稿，取消保护未保存修改。五区完整后启用保存，保存时直接校验五区齐全、坐标范围和截图目标；已移除重复的“预览校验”按钮及独立预览窗口，不运行YOLO预验证。右下坐标允许到图片width/height，极小拖动不覆盖旧框。
 - 编辑布局先保存内容，后端确认切换再保存current_layout。删除当前布局先确认替代布局；失败不删除原记录。
@@ -77,14 +77,14 @@
 - 原图完整性：regions=None时必须把完整截图交给模型，仅letterbox等比补边，不按模型比例裁切。ScreenCapture在per-monitor线程DPI上下文内优先PrintWindow完整渲染；失败/黑输出才桌面GetDC(0)+BitBlt回退（需完整可见无遮挡），最小化返回未知而非小位图，结束恢复原DPI。预览按contentsRect完整等比显示，标题标实际原图/拼图、像素及桌面回退；切换确认或当前无帧清除旧图，旧代次不得清新图。截图与预览应以受控遮挡/四角测试和用户实际窗口验证，不冒充所有游戏渲染或完整实战验收。
 
 - full_diagnostics/FULL_DIAGNOSTICS缺省false，经设置回执/原子保存启用。run_controller_loop注入DiagnosticRecorder，GameController单独使用默认不落诊断文件；进程退出finally有界收尾。
-- core/diagnostics.py只在完整诊断开启时建立一个后台线程；主识别线程先预留预算、复制RGB图和CPU结果/状态再提交。每次模型调用输入必须在调用前冻结，不能把复用画布、GPU张量或Qt对象入队；异常模型调用同样留证。
+- core/diagnostics/recorder.py只在完整诊断开启时建立一个后台线程；主识别线程先预留预算、复制RGB图和CPU结果/状态再提交。每次模型调用输入必须在调用前冻结，不能把复用画布、GPU张量或Qt对象入队；异常模型调用同样留证。
 - 帧数上限8（含正在写的一帧），待保存RGB+JSON预算64MiB，单帧JSON256KiB；后台编码、绘制标注、SHA、配额清理。队列/总内存压力进入backpressure跳过采样，降到最多4帧且有足够字节后自动恢复；区间由后台写入events.jsonl，缺帧使complete为false。单帧过大/容量/写入错误仍暂停并报告，不能阻塞或改变识别业务，也不能隐性丢帧称完整。
-- core/diagnostic_storage.py负责diagnostics/session_*/的manifest/逐帧证据/索引，按waiting/game_XXXX分局；diagnostic_disk_gib/DIAGNOSTIC_DISK_GIB为持久化GiB总额度，缺省1.0、0.1–1024且最多两位小数。只清已封口旧会话及当前会话已封口旧局，保护当前局/未封口/未知目录；日常logs/runtime.jsonl只记关键状态/错误，10MiB×5轮转。两目录均gitignore。
+- core/diagnostics/storage.py负责diagnostics/session_*/的manifest/逐帧证据/索引，按waiting/game_XXXX分局；diagnostic_disk_gib/DIAGNOSTIC_DISK_GIB为持久化GiB总额度，缺省1.0、0.1–1024且最多两位小数。只清已封口旧会话及当前会话已封口旧局，保护当前局/未封口/未知目录；日常logs/runtime.jsonl只记关键状态/错误，10MiB×5轮转。两目录均gitignore。
 - 诊断局/会话标记及帧目录原子替换遇Windows错误5/32/33时，只在保存线程最多6次、累计770ms有界重试；不重复写帧或索引、不延长主线程关闭等待。持续失败仍暂停并保留原因，其他错误立即报告。真实Windows读锁及暂态/持续故障分别回归；不能从WinError5推定具体占用进程。
 - diagnostic_status含当前预算、待写字节与跳过数；独立Response状态diagnostic携带diagnostic_status，不回执或解锁检测；异步状态含单调时间戳，UI拒绝旧通知。暂停警告不随show_layout_status隐藏，后台实际状态不能与保存的开关混淆。
 - 详见[诊断记录](docs/诊断记录.md)。关闭最多等待250ms，退出最多1秒；超时不宣称完整；暂未实现一键导出/自动回放；会话跨多局但每局独立子目录，冻结round_id随帧保存；开局边界最多128条元数据按帧序由写线程处理，即使跳过全部图帧也建局标记。GameController._sync_diagnostic_round只观察业务状态转换，不改Tracker规则。清理按所设总额度触发，记录retention_cleanup和pruned_rounds，清理后complete为false。额度改变只在后台下次检查执行；已暂停需关闭重开。
 - 已移除同步图片保存模块及其构造参数、开关、白名单与旧YAML键；YoloInferencer只推理，Tracker只记牌。已有本地历史图片不自动删除。
-- 有模型旁置配置时，原图/拼图与静态导出统一使用配置(H,W)，预测rect=False；首帧前只初始化后端核对实际绑定和步长，不额外跑整图。CPU优先ONNX、CUDA优先TensorRT FP16，再回退同尺寸PT。core/model_export_cache.py在原PT同目录生成同名.onnx/.engine及独立.meta.json，按PT内容SHA、尺寸、静态batch=1、精度、环境与设备校验；不信任旧同名文件，目录内短期工作区导出并验证后原子替换，原PT不改。根model_cache已按用户要求删除，不搬迁、不再创建；目录不可写回退同尺寸PT。配置/哈希/导出仅在模型加载时处理，不入逐帧路径。缺旁置文件旧模型才保留原动态请求/旧静态兼容行为。
+- 有模型旁置配置时，原图/拼图与静态导出统一使用配置(H,W)，预测rect=False；首帧前只初始化后端核对实际绑定和步长，不额外跑整图。CPU优先ONNX、CUDA优先TensorRT FP16，再回退同尺寸PT。core/vision/model_export_cache.py在原PT同目录生成同名.onnx/.engine及独立.meta.json，按PT内容SHA、尺寸、静态batch=1、精度、环境与设备校验；不信任旧同名文件，目录内短期工作区导出并验证后原子替换，原PT不改。根model_cache已按用户要求删除，不搬迁、不再创建；目录不可写回退同尺寸PT。配置/哈希/导出仅在模型加载时处理，不入逐帧路径。缺旁置文件旧模型才保留原动态请求/旧静态兼容行为。
 - yolo_ms含本轮全部Ultralytics调用及内部前后处理/回退，GPU同步；主进程整轮另含截图/队列/轮询，子进程performance也不等于物理显示延迟。
 - ONNX加载前比较Python包装/原生库主次修订版本，混装则明确回退PT；不只相信安装记录。requirements锁定ORT1.26.0、onnx1.21.0和onnxslim0.1.94。导出显式simplify=False，应用再单独用已安装的onnxslim简化ONNX、保留元数据并校验；避免Ultralytics按CUDA是否可用自动叠装onnxruntime-gpu。缺导出依赖不自动安装，回退PT。导出校验格式version=3。
 - 权重仅在yolo/weights/<目录>/best.pt，新模型同目录必须提供model_config.yaml（模板yolo/model_config.example.yaml）；model描述不决定n/s结构，实际网络来自PT。训练仓库hey-three/yolo-for-han-card-tracker。一个模型混合原图与两阶段图，尺寸以真实训练批次为准（960×608为30:19，不是严格8:5），按牌局先划分，未启动训练或承诺200ms。
@@ -94,7 +94,7 @@
 - 版本号单一真源为config/version.py（APP_VERSION/APP_VERSION_TAG，当前v0.5.2），采用标准三段语义化版本vMAJOR.MINOR.PATCH，供打包脚本与界面关于页共用；后续发布仅维护main分支与小写vX.Y.Z标签，不新建版本号分支。
 - Windows发布由scripts/build_release.py及scripts/packaging/han_tracker.spec生成，CPU与CPU/GPU必须使用不同PyTorch轮子。CPU运行钩子在导入配置前声明CPU_ONLY_BUILD，设备仅CPU且拒绝cuda；CPU/GPU保留两种选择。冻结入口先freeze_support再导入Qt并处理windowed空标准流。环境和产物均在artifacts/并忽略Git；发布使用独立默认配置，关闭诊断/预览并选原图，不复制个人配置/诊断/日志/模型机器缓存。需实际冻结EXE验证Qt资源、Worker与spawn模型调用，再上传两包及SHA256。
 - 预览标签统一上/下/本/底/手，默认495逻辑像素。自动底牌框必须原样显示bottom_region实际判断边界，空区也显示；只有尚未定位手牌保留search:示意，不得再用宽泛底牌示意替代真实范围。拼图按实际Plan标裁片名称。
-- core/detection_filter.py在原图坐标恢复后、区域解析前统一过滤同位置候选：IoU≥0.65通常取最高置信度，同分保留先出现者；J与大小王同位置或符合竖排内嵌字母几何时优先大小王，不额外增加大小王置信度门槛。不同位置相同点数保留。拼图异类完整候选保留到统一过滤器，不再仅因类别冲突回退；紧贴内部切口线的残片在还原阶段直接忽略，不能拿残片高分替代完整牌也不整帧作废。原始调用证据保留；final_boxes为过滤后结果，visual_filter记录duplicate_detections_resolved、策略与移除项，visual_filter_ms包含于布局阶段。不钳制剩余计数，不恢复本家出牌补扣。
+- core/vision/detection_filter.py在原图坐标恢复后、区域解析前统一过滤同位置候选：IoU≥0.65通常取最高置信度，同分保留先出现者；J与大小王同位置或符合竖排内嵌字母几何时优先大小王，不额外增加大小王置信度门槛。不同位置相同点数保留。拼图异类完整候选保留到统一过滤器，不再仅因类别冲突回退；紧贴内部切口线的残片在还原阶段直接忽略，不能拿残片高分替代完整牌也不整帧作废。原始调用证据保留；final_boxes为过滤后结果，visual_filter记录duplicate_detections_resolved、策略与移除项，visual_filter_ms包含于布局阶段。不钳制剩余计数，不恢复本家出牌补扣。
 
 - 回归：python -X faulthandler -B -m unittest discover -s tests -v；doctest见排查文档。常规测试不加载真实模型，Qt offscreen；配置测试仅tests/.tmp，主动销毁窗口/DeferredDelete防跨测试遗留事件。原生窗口、截图和DPI测试另以windows平台执行。
 - 模型、真实截图、GPU/静态后端、打包与Android需分别验收；不要把单测、真实spawn测试或静态图调用说成完整实战。依赖锁定环境与既有本机验证环境不同。

@@ -16,9 +16,9 @@ from PIL import Image
 from ultralytics import YOLO
 
 import config.settings as settings
-from core.frame_packing import Detection
-from core.model_input import ModelInput, load_model_input, static_backend_shape
-from core.model_export_cache import ModelExportCache
+from core.types import Detection
+from core.vision.model_input import ModelInput, load_model_input, static_backend_shape
+from core.vision.model_export_cache import ModelExportCache
 from config.packing_profile import PACKED_INPUT_SIZE
 
 if TYPE_CHECKING:

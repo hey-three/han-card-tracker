@@ -16,8 +16,9 @@ from typing import cast
 
 from PIL import Image
 
-from core.diagnostic_storage import DailyLog, SessionStorage
-from core.frame_packing import PackingPlan, read_detections
+from core.diagnostics.storage import DailyLog, SessionStorage
+from core.packing.frame_packing import PackingPlan
+from core.types import read_detections
 
 
 class DiagnosticLimits:

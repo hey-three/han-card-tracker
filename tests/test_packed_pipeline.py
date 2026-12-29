@@ -6,9 +6,9 @@ from unittest.mock import Mock, patch
 import numpy as np
 from PIL import Image
 
-from core.frame_packing import Detection
-from core.packed_pipeline import PackedPipeline
-from core.square_packing import make_square_plan
+from core.packing.packed_pipeline import PackedPipeline
+from core.packing.square_packing import make_square_plan
+from core.types import Detection
 
 
 def raw_result(cards: list[Detection]) -> Mock:
@@ -51,9 +51,9 @@ class PipelineTests(unittest.TestCase):
 
     def test_model_canvas_change_replans_and_restores_coordinates(self) -> None:
         """矩形与方形目标均生成精确像素画布，切换尺寸不复用旧坐标变换。"""
-        from core.square_packing import make_rect_plan
+        from core.packing.square_packing import make_rect_plan
         scales = [1.] * len(self.regions)
-        with patch('core.packed_pipeline.make_rect_plan', wraps=make_rect_plan) as build:
+        with patch('core.packing.packed_pipeline.make_rect_plan', wraps=make_rect_plan) as build:
             for size in ((960, 608), (960, 960)):
                 plan = make_rect_plan(self.image.size, self.regions, scales, size)
                 tile = plan.tiles[0]
@@ -72,7 +72,7 @@ class PipelineTests(unittest.TestCase):
         """自动模式始终整图，哪怕已曾运行过手动拼图。"""
         self.pipeline.detect(self.image, self.detector, self.regions)
         self.detector.reset_mock()
-        with patch("core.packed_pipeline.make_square_plan") as build:
+        with patch("core.packing.packed_pipeline.make_square_plan") as build:
             for _ in range(8):
                 self.pipeline.detect(self.image, self.detector, None)
         build.assert_not_called()
@@ -92,7 +92,7 @@ class PipelineTests(unittest.TestCase):
 
     def test_geometry_and_canvas_are_reused_but_model_is_called_each_frame(self) -> None:
         """固定布局只规划一次，下一帧仍重新采图和推理。"""
-        with patch("core.packed_pipeline.make_square_plan", wraps=make_square_plan) as build:
+        with patch("core.packing.packed_pipeline.make_square_plan", wraps=make_square_plan) as build:
             self.pipeline.detect(self.image, self.detector, self.regions)
             canvas = self.detector.detect_packed.call_args.args[0]
             self.pipeline.detect(self.image.copy(), self.detector, self.regions)
@@ -104,7 +104,7 @@ class PipelineTests(unittest.TestCase):
     def test_size_or_region_changes_rebuild_geometry(self) -> None:
         """窗口尺寸或用户框变化时不能套用旧坐标。"""
         self.detector.detect_packed.return_value = (raw_result([]), 5.)
-        with patch("core.packed_pipeline.make_square_plan", wraps=make_square_plan) as build:
+        with patch("core.packing.packed_pipeline.make_square_plan", wraps=make_square_plan) as build:
             self.pipeline.detect(self.image, self.detector, self.regions)
             self.pipeline.detect(self.image.resize((900, 700)), self.detector, self.regions)
             self.pipeline.detect(self.image, self.detector, self.regions[:-1])
