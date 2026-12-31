@@ -526,6 +526,47 @@ class WindowBehaviorTests(unittest.TestCase):
             self.assertIsNone(self.window._settings_dialog)
             self.assertTrue(bool(self.window.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
 
+    def test_preview_window_follows_always_on_top_and_settings_unpin(self) -> None:
+        """YOLO 实时预览窗跟随窗口置顶：打开设置期间与主窗同取消置顶，关闭设置后一并恢复置顶。"""
+        with patch.object(settings, "ALWAYS_ON_TOP", True):
+            self.window._apply_always_on_top_state(True)
+            self.settle_events()
+
+            self.window._open_settings()
+            self.settle_events()
+            dialog = self.window._settings_dialog
+            assert dialog is not None
+
+            # 在设置窗口内开启实时预览：打开设置期间不置顶，避免遮挡设置页
+            self.window.on_show_current_screenshot_changed(1)
+            self.settle_events()
+            preview = self.window._screenshot_preview
+            self.assertIsNotNone(preview)
+            assert preview is not None
+            self.assertTrue(preview.isVisible())
+            self.assertFalse(bool(preview.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
+
+            # 关闭设置窗口后，主窗口与预览窗口同步恢复置顶并保持可见
+            dialog.close()
+            self.settle_events()
+            self.assertTrue(bool(self.window.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
+            self.assertTrue(bool(preview.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
+            self.assertTrue(preview.isVisible())
+
+            # 再次打开设置窗口时，预览窗口同样临时取消置顶
+            self.window._open_settings()
+            self.settle_events()
+            self.assertFalse(bool(preview.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
+
+            # 在设置中关闭窗口置顶并关闭设置后，主窗口与预览窗口均不再置顶
+            self.window._settings_dialog.close()
+            self.settle_events()
+        with patch.object(settings, "ALWAYS_ON_TOP", False):
+            self.window._apply_always_on_top_state(False)
+            self.settle_events()
+            self.assertFalse(bool(self.window.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
+            self.assertFalse(bool(preview.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
+
     def test_closing_main_window_closes_settings_and_guards_dirty_layout_editor(self) -> None:
         """仅开着设置时关闭主窗口一起退出；编辑器有未保存草稿时先拦截确认。"""
         self.window._open_settings()

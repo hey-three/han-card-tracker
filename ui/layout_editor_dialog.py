@@ -35,6 +35,7 @@ from utils.layout_editor.service import (
 from utils.layout_editor.validator import validate_normalized_layout
 from utils.layout_editor.reference_store import (
     append_reference_image,
+    delete_reference_images,
     load_reference_images,
     save_reference_images,
 )
@@ -84,6 +85,14 @@ class RectCanvas(QLabel):
     def set_active_key(self, key: str):
         self._active_key = key
         self._render()
+
+    def clear_image(self) -> None:
+        """清空当前画布图像与框选矩形，用于删除最后一张参考图后复位画布。"""
+        self._base_pixmap = None
+        self._rects.clear()
+        self._drawing = False
+        self.clear()
+        self.setFixedSize(0, 0)
 
     def set_pixmap_from_pil(self, pil_image: Image.Image, viewport_size: QSize | None = None) -> None:
         """载入原图并按已有视口缩放，不让大图先撑大编辑器。
@@ -344,9 +353,13 @@ class LayoutEditorDialog(QDialog):
         self.btn_next_reference = QPushButton("下一张 ▶")
         self.btn_next_reference.setObjectName("BtnNextReference")
         self.btn_next_reference.setToolTip("切换到下一张参考截图（保留当前框选，支持 → 键）")
+        self.btn_delete_reference = QPushButton("删除此图")
+        self.btn_delete_reference.setObjectName("BtnDeleteReference")
+        self.btn_delete_reference.setToolTip("删除当前显示的参考截图（保留已框选的牌区草稿）")
         nav_row.addWidget(self.btn_prev_reference)
         nav_row.addWidget(self.lbl_reference_counter)
         nav_row.addWidget(self.btn_next_reference)
+        nav_row.addWidget(self.btn_delete_reference)
         nav_row.addStretch()
         canvas_column.addLayout(nav_row)
         content.addLayout(canvas_column, 3)
@@ -400,6 +413,7 @@ class LayoutEditorDialog(QDialog):
         self.btn_capture.clicked.connect(self._capture_window)
         self.btn_prev_reference.clicked.connect(lambda: self._switch_reference_image(-1))
         self.btn_next_reference.clicked.connect(lambda: self._switch_reference_image(1))
+        self.btn_delete_reference.clicked.connect(self._delete_current_reference)
         self.combo_region.currentIndexChanged.connect(self._on_region_changed)
         self.canvas.rect_changed.connect(self._on_canvas_rect_changed)
         self.btn_clear_region.clicked.connect(self._clear_current_region)
@@ -737,7 +751,7 @@ class LayoutEditorDialog(QDialog):
         """将当前索引指向的参考图渲染到画布，并叠加保留的框选区域。"""
         if not 0 <= self._reference_index < len(self._reference_images):
             self._captured_image = None
-            self.canvas.clear_rects()
+            self.canvas.clear_image()
             self._sync_region_labels()
             return
         image = self._reference_images[self._reference_index]
@@ -770,6 +784,28 @@ class LayoutEditorDialog(QDialog):
             return
         self._sync_draft_from_canvas()
         self._reference_index = target_index
+        self._display_current_reference()
+
+    def _delete_current_reference(self) -> None:
+        """删除当前显示的参考截图并保留已有框选草稿；编辑已有布局时同步更新本机缓存。"""
+        if not 0 <= self._reference_index < len(self._reference_images):
+            return
+        self._sync_draft_from_canvas()
+        self._reference_images.pop(self._reference_index)
+        if self._reference_images:
+            self._reference_index = min(self._reference_index, len(self._reference_images) - 1)
+        else:
+            self._reference_index = -1
+        cfg = get_layout_config(self._editing_layout_name or '')
+        if self._editing_layout_name and cfg and cfg[0] == self._captured_window_title:
+            if self._reference_images:
+                self._persist_reference_images(self._editing_layout_name)
+            else:
+                try:
+                    delete_reference_images(self._editing_layout_name)
+                    self._reference_warning = ''
+                except (OSError, ValueError) as exc:
+                    self._reference_warning = f'参考图缓存删除失败：{exc}'
         self._display_current_reference()
 
     def _persist_appended_reference(self, layout_name: str, image: Image.Image) -> None:
@@ -848,6 +884,7 @@ class LayoutEditorDialog(QDialog):
         self.lbl_reference_counter.setText(f'参考图 {current_no} / {total_refs}')
         self.btn_prev_reference.setEnabled(bool(matches) and self._reference_index > 0)
         self.btn_next_reference.setEnabled(bool(matches) and 0 <= self._reference_index < total_refs - 1)
+        self.btn_delete_reference.setEnabled(bool(matches) and 0 <= self._reference_index < total_refs)
         complete = matches and all(region in rects for region in REGION_KEYS)
         self.btn_save.setEnabled(bool(complete) and not self._saving)
         self.btn_clear_region.setEnabled(bool(matches))

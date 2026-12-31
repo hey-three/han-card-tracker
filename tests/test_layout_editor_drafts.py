@@ -234,3 +234,39 @@ class LayoutDraftTests(unittest.TestCase):
             reopened.btn_prev_reference.click()
             self.assertEqual(reopened.lbl_reference_counter.text(), '参考图 4 / 5')
             self.assertEqual(reopened.canvas.get_rects()['player_hand'], (50, 60, 400, 180))
+
+    def test_delete_current_reference_updates_navigation_cache_and_preserves_rects(self) -> None:
+        """删除当前参考图保留已框选区域并同步磁盘缓存，删空后复位画布。"""
+        from utils.layout_editor.reference_store import load_reference_images
+        self.dispose_editor(self.editor)
+        self.editor = LayoutEditorDialog(initial_layout_name='乙')
+        colors = [(10, 0, 0), (20, 0, 0), (30, 0, 0)]
+        for color in colors:
+            with patch(
+                'ui.layout_editor_dialog.capture_window_by_title',
+                return_value=Image.new('RGB', (1000, 600), color),
+            ):
+                self.editor._capture_window()
+        self.change_hand()
+        self.assertEqual(self.editor.lbl_reference_counter.text(), '参考图 3 / 3')
+        self.assertTrue(self.editor.btn_delete_reference.isEnabled())
+
+        # 切到中间第 2 张并删除 -> 保留第 1、3 张，展示原第 3 张且手牌草稿保留
+        self.editor.btn_prev_reference.click()
+        self.assertEqual(self.editor._captured_image.getpixel((0, 0)), (20, 0, 0))
+        self.editor.btn_delete_reference.click()
+        self.assertEqual(len(self.editor._reference_images), 2)
+        self.assertEqual(self.editor.lbl_reference_counter.text(), '参考图 2 / 2')
+        self.assertEqual(self.editor._captured_image.getpixel((0, 0)), (30, 0, 0))
+        self.assertEqual(self.editor.canvas.get_rects()['player_hand'], (50, 60, 400, 180))
+        self.assertEqual(len(load_reference_images('乙', 'Game')), 2)
+
+        # 连续删除剩余两张 -> 画布复位为空、按钮禁用、磁盘缓存清空
+        self.editor.btn_delete_reference.click()
+        self.assertEqual(self.editor.lbl_reference_counter.text(), '参考图 1 / 1')
+        self.editor.btn_delete_reference.click()
+        self.assertEqual(self.editor.lbl_reference_counter.text(), '参考图 0 / 0')
+        self.assertIsNone(self.editor._captured_image)
+        self.assertFalse(self.editor.btn_delete_reference.isEnabled())
+        self.assertFalse(self.editor.btn_save.isEnabled())
+        self.assertEqual(load_reference_images('乙', 'Game'), [])

@@ -932,13 +932,13 @@ class CardUI(QMainWindow):
             )
 
     def _apply_always_on_top_state(self, always_on_top: bool, settings_dialog: QWidget | None = None) -> None:
-        """切换置顶时保留窗口位置、尺寸和原有显示状态。
+        """切换置顶时同步主窗口与截图预览窗，保留窗口位置、尺寸和原有显示状态。
 
         Args:
             always_on_top: 是否置顶。
             settings_dialog: 可选的设置窗口。
         """
-        for widget in (self, settings_dialog):
+        for widget in (self, self._screenshot_preview, settings_dialog):
             if widget is None or bool(widget.windowFlags() & Qt.WindowType.WindowStaysOnTopHint) == always_on_top:
                 continue
             geometry = widget.saveGeometry()
@@ -949,7 +949,7 @@ class CardUI(QMainWindow):
             widget.restoreGeometry(geometry)
             if visible:
                 widget.show()
-            if normal:
+            if normal and widget is self:
                 # 扩展标题栏在分数DPI下整矩形恢复会再次折算边框，位置/宽度可漂移1像素。
                 # 分别向原生QWindow恢复Qt逻辑位置和尺寸，避免QWidget缓存误判为无需调整。
                 handle = widget.windowHandle()
@@ -1131,10 +1131,17 @@ class CardUI(QMainWindow):
             self._screenshot_preview.hide()
 
     def _show_screenshot_preview(self) -> None:
-        """创建或显示截图预览窗口。"""
+        """创建或显示截图预览窗口，并按当前置顶状态同步置顶标志。"""
+        should_topmost = settings.ALWAYS_ON_TOP and not self._is_settings_open
         if self._screenshot_preview is None:
             self._screenshot_preview = ScreenshotPreviewDialog(self)
             self._screenshot_preview.rejected.connect(self._on_screenshot_preview_closed)
+            if should_topmost:
+                self._screenshot_preview.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
+        elif bool(self._screenshot_preview.windowFlags() & Qt.WindowType.WindowStaysOnTopHint) != should_topmost:
+            geometry = self._screenshot_preview.saveGeometry()
+            self._screenshot_preview.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, should_topmost)
+            self._screenshot_preview.restoreGeometry(geometry)
         if not self._screenshot_preview.isVisible() and not self._closing:
             self._screenshot_preview.show()
 
