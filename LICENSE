@@ -1,21 +1,62 @@
-MIT License
+﻿Han Card Tracker 非商业许可协议（Non-Commercial License）
 
-Copyright (c) 2026 [Fan Jiang]
+Copyright (c) 2026 Fan Jiang (hey-three)
+Project URL: https://github.com/hey-three/han-card-tracker
+Contact / Commercial Licensing: 3556988585@qq.com
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+======================================================================
+一、授权范围（个人与非商业用途免费使用）
+======================================================================
+在遵守本协议全部条款的前提下，版权所有者（作者）授予您一项全球范围、免费、非独占、不可转让、不可再许可的许可，允许您仅出于【非商业目的】使用、复制、研究、修改及以非商业方式再分发本软件及其源代码（例如：个人日常娱乐、个人学习研究、非营利教学或技术交流）。
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+再分发本软件或其修改版本时，您必须：
+1. 完整保留本版权声明、本许可协议全文及原作者项目出处；
+2. 明确标明您所做的修改内容，不得冒充原作者或官方发布版本。
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+======================================================================
+二、商业用途限制（未经作者书面授权禁止商用）
+======================================================================
+未经版权所有者（作者）事先明确书面授权，禁止将本软件、其全部或部分源代码、构建产物、衍生作品或打包版本用于任何【商业目的】，包括但不限于：
+1. 直接或间接出售、出租、有偿分发本软件或包含本软件的产品/安装包；
+2. 以会员订阅、卡密、付费解锁、广告变现、引流收费、代部署或付费技术支持等形式通过本软件获取直接或间接经济收益；
+3. 将本软件集成、捆绑或嵌入任何商业软件、商业服务、付费工具箱或企业内部营利性业务流程中；
+4. 去除、替换或篡改本软件中的版权标识、作者信息或本许可协议后进行二次包装分发。
+
+如需将本软件用于上述任何商业用途，请先联系作者获取单独的书面商业授权：
+联系邮箱：3556988585@qq.com
+
+======================================================================
+三、版权所有者保留的权利
+======================================================================
+本许可协议仅约束第三方被许可人。版权所有者（作者）始终保留对本软件的全部著作权与完整所有权，不受本协议的非商业条款限制，有权自行将本软件用于任何商业用途、发布闭源或付费版本、以及向他人另行授予商业许可。
+
+======================================================================
+四、第三方组件说明
+======================================================================
+本软件所依赖的第三方开源库、运行时组件及预训练模型权重各自遵循其原有许可证，本协议不改变任何第三方组件的许可条款。
+
+======================================================================
+五、免责声明（AS-IS）
+======================================================================
+在适用法律允许的最大范围内，本软件按“现状（AS IS）”提供，不附带任何明示或默示的担保，包括但不限于适销性、特定用途适用性及不侵权担保。在任何情况下，作者或版权所有者均不对因使用或无法使用本软件而产生的任何直接、间接、附带、特殊或后果性损害承担责任。使用者应自行遵守目标软件及所在地区的相关法律法规与服务条款。
+
+----------------------------------------------------------------------
+English Summary (For Reference)
+----------------------------------------------------------------------
+Copyright (c) 2026 Fan Jiang. All rights reserved.
+
+1. Non-Commercial Use Only: You are granted a free, non-exclusive,
+   non-transferable license to use, copy, modify, and redistribute this
+   software solely for personal, educational, research, or other
+   strictly non-commercial purposes, provided that you retain this
+   copyright notice and license text intact.
+2. Commercial Use Prohibited Without Permission: Any commercial use,
+   sale, monetization, paid redistribution, or integration into a
+   commercial product or service is strictly prohibited without prior
+   written authorization from the copyright holder (3556988585@qq.com).
+3. Author Rights Reserved: The copyright holder retains full ownership
+   and unrestricted rights to commercialize, sell, or dual-license this
+   software under separate commercial terms.
+4. Disclaimer: THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+   ANY KIND, EXPRESS OR IMPLIED. IN NO EVENT SHALL THE AUTHOR BE LIABLE
+   FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY ARISING FROM THE SOFTWARE.

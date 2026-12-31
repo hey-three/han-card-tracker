@@ -19,10 +19,11 @@
 - **手动框选默认前置与高效新建**：将“手动框选”调至“自动布局”之前并设为默认方式；新建手动布局选择目标窗口后自动截取首张画面并预填默认五区参考框；编辑器参考图切换栏新增“删除此图”按钮。
 - **Windows 安装引导程序与默认发布配置**：新增 Inno Setup 6 简体中文安装向导打包（`Setup.exe`，支持自定义安装路径与桌面快捷方式，自动校验 UTF-8 BOM 防中文乱码）；默认发布配置调整为默认开启置顶、左右排列、置信度 `0.55`、拼图检测开启、默认布局名“请新建布局”。
 
-### 代码结构与模块解耦
+### 代码结构与许可协议
 - 按职责将原平铺在 `core/` 下的核心模块重构为无环子包：`core/types.py` 及 `core/{games,layout,packing,vision,diagnostics}`，并将 `GameController` 中的预览编码与诊断桥接抽离至 `core/layout/preview_regions.py` 与 `core/diagnostics/controller_bridge.py`。
 - 统一设置选项单一真源至 `config/options.py`，并将路径/模型扫描与参数/布局校验从 `config/settings.py` 拆分为 `config/paths.py` 与 `config/validation.py`（对外保留完整兼容导出）。
 - 拆分 UI 高耦合模块：从 `CardUI` 抽离 `ui/card_board.py` 与 `ui/settings_coordinator.py`；从 `SettingsDialog` 抽离 `ui/layout_combo.py` 并统一所有设置通知为 Qt Signal；从 `LayoutEditorDialog` 抽离 `ui/rect_canvas.py` 与 `ui/capture_hide.py`。
+- 调整仓库许可协议（[LICENSE](LICENSE)）为非商业许可协议：个人非商业用途免费使用，禁止未经作者书面同意的商业化用途，作者保留全部商业化及另行授权权利。
 
 ## v0.5.2 — 2026-12-28
 
