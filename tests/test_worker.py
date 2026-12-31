@@ -81,20 +81,21 @@ class WorkerTests(unittest.TestCase):
     def test_missing_frame_clears_preview_only_for_current_generation(self) -> None:
         """当前无有效截图发送清空预览，旧代次无图不能擦掉新画面。"""
         from config import settings
+        from config.app_config import AppConfig
         from PySide6.QtTest import QSignalSpy
+        self.worker._config_store = settings.create_memory_store(AppConfig(show_current_screenshot=True))
         spy = QSignalSpy(self.worker.screenshot_ready)
-        with patch.object(settings,'SHOW_CURRENT_SCREENSHOT',True):
-            self.worker.request_detect()
-            command = self.worker._cmd_queue.get_nowait()
-            self.worker._result_queue.put(Response('ok',command.request_id,command.generation))
-            self.worker._poll_result()
-            self.assertEqual(spy.at(0),[b'',{}])
-            self.worker.request_detect()
-            command = self.worker._cmd_queue.get_nowait()
-            self.worker._generation += 1
-            self.worker._result_queue.put(Response('ok',command.request_id,command.generation))
-            self.worker._poll_result()
-            self.assertEqual(spy.count(),1)
+        self.worker.request_detect()
+        command = self.worker._cmd_queue.get_nowait()
+        self.worker._result_queue.put(Response('ok', command.request_id, command.generation))
+        self.worker._poll_result()
+        self.assertEqual(spy.at(0), [b'', {}])
+        self.worker.request_detect()
+        command = self.worker._cmd_queue.get_nowait()
+        self.worker._generation += 1
+        self.worker._result_queue.put(Response('ok', command.request_id, command.generation))
+        self.worker._poll_result()
+        self.assertEqual(spy.count(), 1)
 
     def test_crash_stops_new_detection(self) -> None:
         """子进程崩溃后不会再发出永远等不到结果的请求。"""

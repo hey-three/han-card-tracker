@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from config import settings
+from config.app_config import ConfigStore
 
 
 class AutoLayoutDialog(QDialog):
@@ -36,6 +37,7 @@ class AutoLayoutDialog(QDialog):
         parent: QWidget | None = None,
         *,
         initial_layout_name: str | None = None,
+        config_store: ConfigStore | None = None,
     ) -> None:
         """创建命名表单，已有布局允许保留当前未运行的目标窗口。
 
@@ -43,8 +45,10 @@ class AutoLayoutDialog(QDialog):
             titles: 当前可选游戏窗口的完整标题。
             parent: 所属宿主窗口。
             initial_layout_name: 已保存的自动布局名称；None 表示新建。
+            config_store: 可选配置管家；省略时使用进程默认配置管家。
         """
         super().__init__(parent)
+        self._config_store: ConfigStore = config_store if config_store is not None else settings.get_store()
         self.setWindowTitle('编辑自动布局' if initial_layout_name else '新建自动布局')
         self.setObjectName('AutoLayoutDialog')
         self.setMinimumWidth(320)
@@ -52,7 +56,7 @@ class AutoLayoutDialog(QDialog):
         self.window_title = ''
         self.layout_name = ''
         self._original_name = initial_layout_name
-        existing = settings.WINDOW_LAYOUTS.get(initial_layout_name or '', {})
+        existing = self._config_store.current.window_layouts.get(initial_layout_name or '', {})
         original_title = str(existing.get('window_title', ''))
         choices = list(dict.fromkeys(titles))
         if original_title and original_title not in choices:
@@ -111,7 +115,7 @@ class AutoLayoutDialog(QDialog):
         if not name or not title:
             QMessageBox.warning(self, '无法保存', '请选择游戏窗口并填写布局名称。')
             return
-        existing = settings.WINDOW_LAYOUTS.get(name)
+        existing = self._config_store.current.window_layouts.get(name)
         if existing is not None and existing.get('mode', 'manual') != 'auto':
             QMessageBox.warning(self, '名称已使用', '已有同名手动布局，请为自动布局换一个名称。')
             return

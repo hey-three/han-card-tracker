@@ -15,7 +15,14 @@ from PySide6.QtCore import QEvent, QMargins, Qt, QTimer, Slot
 from PySide6.QtGui import QCloseEvent, QResizeEvent, QShowEvent
 from PySide6.QtWidgets import QMainWindow, QMessageBox, QSizePolicy, QStyle, QVBoxLayout, QWidget
 
-from config.options import FRAME_LENGTH_OPTIONS, INTERVAL_VALUES, RESET_TIME_OPTIONS
+from config.app_config import AppConfig, ConfigStore
+from config.options import (
+    CONFIDENCE_OPTIONS,
+    FRAME_LENGTH_OPTIONS,
+    INTERVAL_VALUES,
+    LAYOUT_REFERENCE_LIMIT_OPTIONS,
+    RESET_TIME_OPTIONS,
+)
 import config.settings as settings
 from core.inference_process import InferenceWorker
 from ui.controllers.dialog_coordinator import DialogCoordinator, is_widget_alive
@@ -45,17 +52,24 @@ class CardUI(QMainWindow):
     - 使用自适应节拍定时器与 busy 防抖保证无积压、无空等整拍。
     """
 
-    def __init__(self, *, auto_start_detect: bool = True) -> None:
+    def __init__(
+        self,
+        *,
+        auto_start_detect: bool = True,
+        config_store: ConfigStore | None = None,
+    ) -> None:
         """创建悬浮记牌器窗口、设置同步器与可恢复推理服务。
 
         Args:
             auto_start_detect: 为 True 时推理就绪后自动开始定时检测；
                 从配置大厅启动时传 False，模型先在后台预热，用户点击「开始记牌」再开跑。
+            config_store: 可选配置管家；省略时使用进程默认配置管家。
 
         Raises:
-            ValueError: ``settings.WINDOW_LAYOUTS`` 为空时抛出。
+            ValueError: 布局映射为空时抛出。
         """
         super().__init__()
+        self.config_store: ConfigStore = config_store if config_store is not None else settings.get_store()
         self._tracking_started: bool = bool(auto_start_detect)
         self._launcher: LauncherWindow | None = None
         # QMainWindow 自身也会应用安全区；只关闭 central_widget 避让仍会下移整行。
@@ -70,28 +84,27 @@ class CardUI(QMainWindow):
         self.resize(COMPACT_WINDOW_WIDTH, 100)
 
         try:
-            self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, settings.ALWAYS_ON_TOP)
+            self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, self.config.always_on_top)
         except Exception:
             pass
 
-        self._show_played_cards = settings.SHOW_PLAYED_CARDS
-        self._panel_arrangement = settings.PANEL_ARRANGEMENT
+        self._show_played_cards = self.config.show_played_cards
+        self._panel_arrangement = self.config.panel_arrangement
 
         self.central_widget = QWidget()
         self.central_widget.setAttribute(Qt.WidgetAttribute.WA_ContentsMarginsRespectsSafeArea, False)
         self.setCentralWidget(self.central_widget)
         self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Preferred)
 
-        available_layouts = list(settings.WINDOW_LAYOUTS.keys())
+        available_layouts = list(self.config.window_layouts.keys())
         if not available_layouts:
             raise ValueError("WINDOW_LAYOUTS 字典为空，没有可用的配置")
-        if settings.CURRENT_LAYOUT and settings.CURRENT_LAYOUT in available_layouts:
-            self.layout_name = settings.CURRENT_LAYOUT
+        if self.config.current_layout and self.config.current_layout in available_layouts:
+            self.layout_name = self.config.current_layout
         else:
             self.layout_name = available_layouts[0]
-            settings.CURRENT_LAYOUT = self.layout_name
 
-        self.detect_interval_sec = settings.DETECT_INTERVAL_SEC
+        self.detect_interval_sec = self.config.detect_interval_sec
 
         self.root_layout = QVBoxLayout(self.central_widget)
         self.root_layout.setContentsMargins(0, 0, 0, 4)
@@ -132,7 +145,7 @@ class CardUI(QMainWindow):
         self._update_played_cards_visibility()
 
         # 独立多进程推理 worker
-        self.worker = InferenceWorker(self.layout_name)
+        self.worker = InferenceWorker(self.layout_name, config_store=self.config_store)
         self.worker.result_ready.connect(self.on_result_ready)
         self.worker.performance_ready.connect(self.on_performance_ready)
         self.worker.diagnostic_status_changed.connect(self.on_diagnostic_status)
@@ -142,7 +155,7 @@ class CardUI(QMainWindow):
         self.worker.finished.connect(self.on_worker_finished)
 
         self._screenshot_preview: ScreenshotPreviewDialog | None = None
-        self._preview_requested = settings.SHOW_CURRENT_SCREENSHOT
+        self._preview_requested = self.config.show_current_screenshot
         self._diagnostic_status: dict[str, object] = {}
         self._diagnostic_warning = ""
         self._diagnostic_notice = ""
@@ -173,6 +186,11 @@ class CardUI(QMainWindow):
         if self._tracking_started:
             self._apply_screenshot_preview_visibility()
 
+    @property
+    def config(self) -> AppConfig:
+        """返回当前配置管家中的最新不可变配置快照。"""
+        return self.config_store.current
+
     # ------------------------------------------------------------------
     # 配置大厅与子对话框生命周期
     # ------------------------------------------------------------------
@@ -194,7 +212,7 @@ class CardUI(QMainWindow):
         if self._launcher is None or not is_widget_alive(self._launcher):
             from ui.windows.launcher_window import LauncherWindow
 
-            launcher = LauncherWindow(self)
+            launcher = LauncherWindow(self, config_store=self.config_store)
             self.attach_launcher(launcher)
         assert self._launcher is not None
         return self._launcher
@@ -209,7 +227,7 @@ class CardUI(QMainWindow):
         self.show()
         self.raise_()
         self.activateWindow()
-        self._apply_always_on_top_state(settings.ALWAYS_ON_TOP)
+        self._apply_always_on_top_state(self.config.always_on_top)
         self._apply_screenshot_preview_visibility()
         self._start_timer_if_allowed()
 
@@ -217,7 +235,7 @@ class CardUI(QMainWindow):
         """配置大厅隐藏返回悬浮记牌器后恢复主窗置顶与定时检测。"""
         self._is_settings_open = False
         if not self._closing:
-            self._apply_always_on_top_state(settings.ALWAYS_ON_TOP)
+            self._apply_always_on_top_state(self.config.always_on_top)
             self._start_timer_if_allowed()
 
     @property
@@ -320,7 +338,7 @@ class CardUI(QMainWindow):
         elif self._diagnostic_notice:
             text = '诊断暂缓'
         else:
-            detail = self._layout_status if settings.SHOW_LAYOUT_STATUS else ''
+            detail = self._layout_status if self.config.show_layout_status else ''
             self.title_bar.set_layout_status(compact_layout_status(detail), detail)
             return
         self.title_bar.set_layout_status(text, '\n\n'.join(alerts))
@@ -336,7 +354,7 @@ class CardUI(QMainWindow):
             已完成删除或已提交必要切换时为 True。
         """
         del host_window
-        names = list(settings.WINDOW_LAYOUTS)
+        names = list(self.config.window_layouts)
         if layout_name not in names or len(names) <= 1:
             self._on_settings_error("布局不存在或只剩最后一个布局。")
             return False
@@ -354,7 +372,7 @@ class CardUI(QMainWindow):
         )
 
     def _delete_saved_layout(self, name: str) -> None:
-        """通过统一配置入口删除布局并顺带清理本机参考图缓存。
+        """通过统一配置管家删除布局并顺带清理本机参考图缓存。
 
         Args:
             name: 待删除名称。
@@ -363,9 +381,9 @@ class CardUI(QMainWindow):
             ValueError: 布局不存在、只剩一个布局或配置损坏。
             OSError: 配置读写失败。
         """
-        settings.delete_window_layout(name)
+        self.config_store.delete_window_layout(name)
         try:
-            delete_reference_images(name)
+            delete_reference_images(name, config_store=self.config_store)
         except (OSError, ValueError):
             pass
 
@@ -427,7 +445,7 @@ class CardUI(QMainWindow):
             inference_ms: 当轮模型调用耗时，单位毫秒。
         """
         self._last_round_ms = (time.perf_counter() - self._last_cycle_start) * 1000
-        if settings.SHOW_TIMING:
+        if self.config.show_timing:
             self._set_window_caption(
                 f"Han记牌器 · 推理{inference_ms:.0f}ms · 整轮{self._last_round_ms:.0f}ms",
             )
@@ -471,7 +489,7 @@ class CardUI(QMainWindow):
         """
         request = (lambda: self.worker.update_settings({runtime_key: value})) if runtime_key is not None else None
         self.settings_controller.apply(
-            lambda: settings.save_setting(key, value),
+            lambda: self.config_store.update_setting(key, value),
             request,
             after,
             setting=(key, value),
@@ -535,16 +553,16 @@ class CardUI(QMainWindow):
         Args:
             layout_name: 已保存的自动或手动布局名称。
         """
-        layout_config = settings.WINDOW_LAYOUTS.get(layout_name)
+        layout_config = self.config.window_layouts.get(layout_name)
         if not isinstance(layout_config, dict):
             return
         try:
-            validated_layout = settings.validate_layout(layout_config)
+            validated_layout = self.config_store.validate_layout(layout_config)
         except (TypeError, ValueError) as exc:
             self._on_settings_error(f'布局内容无效：{exc}')
             return
         self.settings_controller.apply(
-            save=lambda: settings.save_current_layout(layout_name),
+            save=lambda: self.config_store.save_current_layout(layout_name),
             request=lambda: self.worker.switch_layout(layout_name, validated_layout),
             after=lambda: self._apply_layout_selection(layout_name),
         )
@@ -559,7 +577,7 @@ class CardUI(QMainWindow):
             return
         device = ("cpu", "cuda")[index]
         self.settings_controller.apply(
-            save=lambda: settings.save_device_choice(device),
+            save=lambda: self.config_store.update_setting("device_choice", device),
             request=lambda: self.worker.switch_device(device),
             after=self._reset_ui_to_total,
         )
@@ -570,12 +588,12 @@ class CardUI(QMainWindow):
         Args:
             index: 模型目录列表下标。
         """
-        models = settings._scan_model_dirs()
+        models = self.config_store.available_models()
         if not 0 <= index < len(models):
             return
         name = models[index]
         self.settings_controller.apply(
-            save=lambda: settings.save_model_choice(name),
+            save=lambda: self.config_store.update_setting("yolo_model_name", name),
             request=lambda: self.worker.switch_model(name),
             after=self._reset_ui_to_total,
         )
@@ -586,14 +604,14 @@ class CardUI(QMainWindow):
         Args:
             index: 保留张数下拉选项索引（5～15 张）。
         """
-        options = settings.LAYOUT_REFERENCE_LIMIT_OPTIONS
+        options = LAYOUT_REFERENCE_LIMIT_OPTIONS
         if not 0 <= index < len(options):
             return
         limit = int(options[index])
 
         def _prune_safely() -> None:
             try:
-                prune_all_reference_images(limit)
+                prune_all_reference_images(limit, config_store=self.config_store)
             except (OSError, ValueError):
                 pass
 
@@ -606,7 +624,7 @@ class CardUI(QMainWindow):
     def on_confidence_changed(self, index: int) -> None:
         """更新 YOLO 推理置信度阈值。"""
         self._apply_indexed_setting(
-            index, "yolo_confidence_threshold", settings.CONFIDENCE_OPTIONS, "YOLO_CONFIDENCE_THRESHOLD",
+            index, "yolo_confidence_threshold", CONFIDENCE_OPTIONS, "YOLO_CONFIDENCE_THRESHOLD",
         )
 
     def on_reset_time_changed(self, index: int) -> None:
@@ -635,7 +653,7 @@ class CardUI(QMainWindow):
             "panel_arrangement",
             ("vertical", "horizontal"),
             after=self._apply_panel_arrangement,
-            skip_same=settings.PANEL_ARRANGEMENT,
+            skip_same=self.config.panel_arrangement,
         )
 
     def on_always_on_top_changed(self, index: int) -> None:
@@ -643,8 +661,8 @@ class CardUI(QMainWindow):
         self._apply_bool_setting(
             index,
             "always_on_top",
-            after=lambda: None if self._is_settings_open else self._apply_always_on_top_state(settings.ALWAYS_ON_TOP),
-            skip_same=settings.ALWAYS_ON_TOP,
+            after=lambda: None if self._is_settings_open else self._apply_always_on_top_state(self.config.always_on_top),
+            skip_same=self.config.always_on_top,
         )
 
     def on_skip_launcher_changed(self, index: int) -> None:
@@ -725,11 +743,11 @@ class CardUI(QMainWindow):
         """
         if self._is_settings_open:
             return
-        self._apply_always_on_top_state(settings.ALWAYS_ON_TOP, host_window)
+        self._apply_always_on_top_state(self.config.always_on_top, host_window)
 
     def _apply_panel_arrangement(self) -> None:
         """切换两区排列和单边分隔线方向，并按内容重新收拢尺寸。"""
-        self._panel_arrangement = settings.PANEL_ARRANGEMENT
+        self._panel_arrangement = self.config.panel_arrangement
         horizontal = self._panel_arrangement == "horizontal"
         self.board.apply_arrangement(self._panel_arrangement, self._show_played_cards)
         self.root_layout.setContentsMargins(0, 0, 0, 1 if horizontal else 4)
@@ -771,7 +789,7 @@ class CardUI(QMainWindow):
 
     def _apply_screenshot_preference(self) -> None:
         """按已保存偏好更新预览窗口，后端故障或退出不回滚预览偏好。"""
-        self._preview_requested = settings.SHOW_CURRENT_SCREENSHOT
+        self._preview_requested = self.config.show_current_screenshot
         self._apply_screenshot_preview_visibility()
         if self.worker.state in ("starting", "ready"):
             self.settings_controller.apply(
@@ -781,14 +799,14 @@ class CardUI(QMainWindow):
 
     def _apply_screenshot_preview_visibility(self) -> None:
         """根据已保存选项显示或关闭截图预览窗口。"""
-        if self._preview_requested and settings.SHOW_CURRENT_SCREENSHOT:
+        if self._preview_requested and self.config.show_current_screenshot:
             self._show_screenshot_preview()
         elif self._screenshot_preview is not None:
             self._screenshot_preview.hide()
 
     def _show_screenshot_preview(self) -> None:
         """创建或显示截图预览窗口，并按当前置顶状态同步置顶标志。"""
-        should_topmost = settings.ALWAYS_ON_TOP and not self._is_settings_open
+        should_topmost = self.config.always_on_top and not self._is_settings_open
         if self._screenshot_preview is None:
             self._screenshot_preview = ScreenshotPreviewDialog(self)
             self._screenshot_preview.rejected.connect(self._on_screenshot_preview_closed)
@@ -816,7 +834,7 @@ class CardUI(QMainWindow):
             image_data: JPEG 编码的游戏窗口截图。
             regions: 原图牌区或 packed 前缀裁片边界。
         """
-        if self._closing or not self._preview_requested or not settings.SHOW_CURRENT_SCREENSHOT:
+        if self._closing or not self._preview_requested or not self.config.show_current_screenshot:
             return
         self._show_screenshot_preview()
         if self._screenshot_preview is not None:
@@ -877,12 +895,12 @@ class CardUI(QMainWindow):
 
     def _apply_interval(self) -> None:
         """从已保存配置刷新定时器。"""
-        self.detect_interval_sec = settings.DETECT_INTERVAL_SEC
+        self.detect_interval_sec = self.config.detect_interval_sec
         self.timer.setInterval(int(self.detect_interval_sec * 1000))
 
     def _apply_played_visibility(self) -> None:
         """从已保存配置刷新出牌记录显示。"""
-        self._show_played_cards = settings.SHOW_PLAYED_CARDS
+        self._show_played_cards = self.config.show_played_cards
         self._update_played_cards_visibility()
 
     def _set_window_caption(self, caption: str) -> None:
@@ -983,7 +1001,7 @@ class CardUI(QMainWindow):
             self._set_window_caption("正在加载模型")
             return
         self._set_window_caption(
-            "Han记牌器 · 推理--ms · 整轮--ms" if settings.SHOW_TIMING else "Han记牌器",
+            "Han记牌器 · 推理--ms · 整轮--ms" if self.config.show_timing else "Han记牌器",
         )
 
     def _on_settings_error(self, message: str) -> None:
@@ -992,7 +1010,7 @@ class CardUI(QMainWindow):
         Args:
             message: 错误详情。
         """
-        self._preview_requested = settings.SHOW_CURRENT_SCREENSHOT
+        self._preview_requested = self.config.show_current_screenshot
         self._apply_screenshot_preview_visibility()
         self._refresh_open_settings()
         if self._launcher is not None and is_widget_alive(self._launcher) and self._launcher.isVisible():

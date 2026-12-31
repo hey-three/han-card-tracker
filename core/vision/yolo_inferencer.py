@@ -17,6 +17,7 @@ import torch
 from PIL import Image
 from ultralytics import YOLO
 
+from config.app_config import AppConfig
 import config.settings as settings
 from core.types import Detection, RestoredResult, build_restored_result
 from core.vision.model_input import ModelInput, load_model_input, static_backend_shape
@@ -39,17 +40,32 @@ class YoloInferencer:
         _full_input_size: 已确认输入配置，避免拼图参数污染整图回退。
     """
 
-    def __init__(self) -> None:
-        """根据模型和设备配置初始化纯视觉推理器。"""
-        self.yolo_iou: float = settings.YOLO_IOU_THRESHOLD
-        self.yolo_conf: float = settings.YOLO_CONFIDENCE_THRESHOLD
-        self.weight_path: str = settings.YOLO_MODEL_PATH
+    def __init__(self, *, config: AppConfig | None = None) -> None:
+        """根据模型和设备配置初始化纯视觉推理器。
+
+        Args:
+            config: 可选的不可变运行时配置快照；省略时读取默认配置。
+        """
+        self._config: AppConfig = config if config is not None else settings.get_config()
+        self.yolo_iou: float = self._config.yolo_iou_threshold
+        self.yolo_conf: float = self._config.yolo_confidence_threshold
+        self.weight_path: str = self._config.yolo_model_path
         self.input_spec: ModelInput | None = load_model_input(Path(self.weight_path))
         if self.input_spec is None:
             print("[YoloInferencer] 缺少 model_config.yaml，使用旧模型兼容尺寸；新增模型请附带输入配置")
 
         self.model, self.device = self.__load_model()
         self._full_input_size: int | list[int] | tuple[int, int] | None = None
+
+    def apply_config(self, config: AppConfig) -> None:
+        """热更新置信度与 IOU 阈值（不重建模型）。
+
+        Args:
+            config: 最新 ``AppConfig`` 快照。
+        """
+        self._config = config
+        self.yolo_conf = config.yolo_confidence_threshold
+        self.yolo_iou = config.yolo_iou_threshold
 
     @property
     def input_canvas_size(self) -> tuple[int, int]:
@@ -188,7 +204,7 @@ class YoloInferencer:
         if not os.path.exists(self.weight_path):
             raise FileNotFoundError(f"未找到本地模型文件: {self.weight_path}。请确认打包时包含 yolo/weights/best.pt。")
 
-        device_choice = settings.DEVICE_CHOICE
+        device_choice = self._config.device_choice
         print(f"[YoloInferencer] 当前设备选择: {device_choice}")
 
         use_gpu = device_choice == "cuda" and torch.cuda.is_available()

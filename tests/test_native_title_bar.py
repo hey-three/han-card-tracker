@@ -16,6 +16,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication
 
 from config import settings
+from config.app_config import AppConfig
 from core.inference_process import InferenceWorker
 from ui.windows.tracker_window import CardUI
 
@@ -33,14 +34,14 @@ class NativeTitleBarTests(unittest.TestCase):
         """建立隔离设置与真实窗口，替换会打开模态框的回调。"""
         self.app = QApplication.instance() or QApplication([])
         temporary = self.enterContext(tempfile.TemporaryDirectory(dir='tests/.tmp'))
-        self.enterContext(patch.object(settings, 'CONFIG_PATH', str(Path(temporary)/'config.yaml')))
-        self.enterContext(patch.object(settings, 'SHOW_CURRENT_SCREENSHOT', False))
-        self.enterContext(patch.object(settings, 'ALWAYS_ON_TOP', False))
+        store = settings.create_memory_store(
+            AppConfig(show_current_screenshot=False, always_on_top=False)
+        )
         self.enterContext(patch.object(InferenceWorker, 'start'))
         self.settings_calls = self.reset_calls = 0
         self.enterContext(patch.object(CardUI, 'on_settings_clicked', self.record_settings))
         self.enterContext(patch.object(CardUI, 'on_reset_clicked', self.record_reset))
-        self.window = CardUI()
+        self.window = CardUI(config_store=store)
         self.window.setStyleSheet(Path('ui/theme/ui.qss').read_text(encoding='utf-8'))
         self.window.show()
         self.app.processEvents()

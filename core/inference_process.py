@@ -13,6 +13,7 @@ from threading import Event, Lock, Thread
 from PySide6.QtCore import QObject, QTimer, Qt, Signal, Slot
 
 from config import settings
+from config.app_config import ConfigStore
 from core.controller_process import run_controller_loop
 from core.inference_protocol import Command, Response
 
@@ -47,14 +48,22 @@ class InferenceWorker(QObject):
     model_loading_changed = Signal(bool)
     _inbox_ready = Signal()
 
-    def __init__(self, layout_name: str, parent: QObject | None = None) -> None:
+    def __init__(
+        self,
+        layout_name: str,
+        parent: QObject | None = None,
+        *,
+        config_store: ConfigStore | None = None,
+    ) -> None:
         """创建服务，启动前不分配跨进程资源。
 
         Args:
             layout_name: 初始布局名。
             parent: Qt 父对象。
+            config_store: 可选配置管家；省略时使用进程默认配置管家。
         """
         super().__init__(parent)
+        self._config_store: ConfigStore = config_store if config_store is not None else settings.get_store()
         self._layout_name = layout_name
         self._cmd_queue: Queue[Command | None] | None = None
         self._result_queue: Queue[Response] | None = None
@@ -94,7 +103,7 @@ class InferenceWorker(QObject):
         if self.state in ("starting", "ready"):
             return
         self.stop()
-        self._layout_name = settings.CURRENT_LAYOUT or self._layout_name
+        self._layout_name = self._config_store.current.current_layout or self._layout_name
         self._generation += 1
         self._set_state("starting")
         try:
@@ -103,7 +112,7 @@ class InferenceWorker(QObject):
             self._process = mp.Process(
                 target=run_controller_loop,
                 args=(self._cmd_queue, self._result_queue, self._layout_name,
-                      settings.runtime_snapshot()),
+                      self._config_store.runtime_snapshot()),
                 daemon=True,
             )
             self._process.start()
@@ -280,7 +289,9 @@ class InferenceWorker(QObject):
             TypeError: 布局内容类型错误。
             ValueError: 布局内容无效。
         """
-        config = settings.validate_layout(settings.WINDOW_LAYOUTS[layout_name] if layout_config is None else layout_config)
+        config = self._config_store.validate_layout(
+            self._config_store.current.window_layouts[layout_name] if layout_config is None else layout_config
+        )
         return self._submit("switch_layout", {"name": layout_name, "config": config}, invalidate=True)
 
     def switch_model(self, model_name: str) -> int | None:
@@ -391,7 +402,7 @@ class InferenceWorker(QObject):
                 if response.generation == self._generation:
                     if response.status == "ok":
                         self.layout_status_changed.emit(response.layout_status)
-                        if response.screenshot_jpeg is not None or settings.SHOW_CURRENT_SCREENSHOT:
+                        if response.screenshot_jpeg is not None or self._config_store.current.show_current_screenshot:
                             self.screenshot_ready.emit(
                                 response.screenshot_jpeg or b'', response.screenshot_regions or {},
                             )

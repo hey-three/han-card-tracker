@@ -5,7 +5,7 @@
 | 你想了解什么 | 文档 | 对应代码 |
 |---|---|---|
 | EXE使用、常用设置、源码安装 | [使用说明](使用说明.md) | main.py、ui/ |
-| 可调参数与配置保存 | [配置参考](配置参考.md) | config/settings.py、config/store.py |
+| 可调参数与配置保存 | [配置参考](配置参考.md) | config/app_config.py、config/store.py、config/settings.py |
 | 一帧如何从截图走到计数 | [架构与数据流](架构与数据流.md) | core/game_controller.py、推理进程协议 |
 | 开局、扣牌、结束与保留历史 | [斗地主记牌设计](斗地主记牌设计说明.md) | core/games/doudizhu.py、doudizhu_rules.py、base_tracker.py |
 | 自动判断牌组属于哪家 | [自动布局](自动布局设计说明.md) | core/layout/auto_layout.py、bottom_region.py |

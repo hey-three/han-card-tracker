@@ -13,6 +13,7 @@ from pathlib import Path
 import time
 from typing import cast
 
+from config.app_config import AppConfig
 import config.settings as settings
 from core.diagnostics import DiagnosticFrame, DiagnosticRecorder, boxes_json
 from core.diagnostics.state import decision_reasons, tracker_snapshot
@@ -26,6 +27,7 @@ def build_diagnostic_context(
     layout_name: str,
     layout_config: Mapping[str, object],
     yolo_inferencer: object,
+    config: AppConfig,
 ) -> dict[str, object]:
     """冻结当前选中布局、模型与运行参数供单帧诊断记录使用。
 
@@ -35,6 +37,7 @@ def build_diagnostic_context(
         layout_name: 当前布局名称。
         layout_config: 当前布局配置字典。
         yolo_inferencer: 当前推理器实例。
+        config: 当前不可变运行时配置快照。
 
     Returns:
         可 JSON 序列化的单帧上下文字典。
@@ -50,16 +53,16 @@ def build_diagnostic_context(
         "game": game_name,
         "layout_name": layout_name,
         "layout": deepcopy(dict(layout_config)),
-        "weight_path": settings.YOLO_MODEL_PATH,
-        "model": settings.YOLO_MODEL_NAME,
+        "weight_path": config.yolo_model_path,
+        "model": config.yolo_model_name,
         "artifact_path": str(artifact) if isinstance(artifact, (str, Path)) else None,
         "model_input": model_input if isinstance(model_input, dict) else None,
-        "device": settings.DEVICE_CHOICE,
-        "frame_length": settings.FRAME_LENGTH,
-        "reset_time": settings.RESET_TIME,
-        "confidence": settings.YOLO_CONFIDENCE_THRESHOLD,
-        "iou": settings.YOLO_IOU_THRESHOLD,
-        "packed_inference": settings.PACKED_INFERENCE,
+        "device": config.device_choice,
+        "frame_length": config.frame_length,
+        "reset_time": config.reset_time,
+        "confidence": config.yolo_confidence_threshold,
+        "iou": config.yolo_iou_threshold,
+        "packed_inference": config.packed_inference,
         "class_mapping": dict(settings.YOLO_TO_CARD_MAPPING),
     }
 
@@ -185,6 +188,7 @@ def finalize_diagnostic_trace(
     round_id: int,
     performance: dict[str, float],
     preparation_ms: float,
+    frame_length: int,
 ) -> None:
     """冻结后置状态、决策解释并提交单帧诊断记录。
 
@@ -194,6 +198,7 @@ def finalize_diagnostic_trace(
         round_id: 当前局号。
         performance: 本帧性能计时字典（会原地写入 ``diagnostic_snapshot_ms``）。
         preparation_ms: 前置快照准备耗时毫秒。
+        frame_length: 当前确认帧数配置。
     """
     if trace is None or trace.cancelled:
         return
@@ -207,7 +212,7 @@ def finalize_diagnostic_trace(
             cast(dict[str, list[str]], trace.payload["frame_data"]),
             cast(list[str], trace.payload["known_regions"]),
             bool(trace.payload["valid_frame"]),
-            settings.FRAME_LENGTH,
+            frame_length,
         )
         trace.finish({
             "after": after,

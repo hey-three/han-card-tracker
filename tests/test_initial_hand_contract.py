@@ -7,9 +7,10 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock
 
 from config import settings
+from config.app_config import AppConfig
 from core.diagnostics import DiagnosticFrame, DiagnosticRecorder
 from core.diagnostics.state import tracker_snapshot
 from core.game_controller import GameController
@@ -20,8 +21,9 @@ class InitialHandContractTests(unittest.TestCase):
     """验证首扣手牌后，本家任何确认出牌都不再改变剩余计数。"""
 
     def setUp(self) -> None:
-        """固定连续确认阈值，加载去隐私的历史牌面。"""
-        self.enterContext(patch.multiple(settings, FRAME_LENGTH=1, DEBUG_MODE=False, OPENING_TRIGGER="bottom_only"))
+        """构造固定只读配置并加载去隐私的历史牌面。"""
+        self.cfg1 = AppConfig(frame_length=1, debug_mode=False, opening_trigger="bottom_only")
+        self.cfg2 = AppConfig(frame_length=2, debug_mode=False, opening_trigger="bottom_only")
         self.fixture = json.loads(Path('tests/fixtures/initial_hand_missed_king.json').read_text(encoding='utf-8'))
 
     def frame(self, hand: list[str], zone: str = '', cards: list[str] | None = None) -> dict[str, list[str]]:
@@ -56,7 +58,7 @@ class InitialHandContractTests(unittest.TestCase):
 
     def test_incomplete_initial_hand_is_not_silently_rewritten_from_own_plays(self) -> None:
         """首扣缺张保留为待查证据，本家KK不能用来偷偷修正首扣。"""
-        tracker = DoudizhuTracker()
+        tracker = DoudizhuTracker(config=self.cfg1)
         for frame in self.sequence():
             before = dict(tracker.remain_cards)
             tracker.get_cards_number(frame, 0.)
@@ -69,11 +71,11 @@ class InitialHandContractTests(unittest.TestCase):
 
     def test_complete_initial_pair_and_repeated_own_display_do_not_deduct_twice(self) -> None:
         """首扣已含KK，本家反复显示不扣，对手两张K仍正常扣至零。"""
-        tracker = DoudizhuTracker()
-        with patch.object(settings, 'FRAME_LENGTH', 2):
-            tracker.get_cards_number(self.frame(['K', 'K']), 0.)
-            self.assertEqual(tracker.remain_cards['K'], 4)
-            tracker.get_cards_number(self.frame(['K', 'K']), 0.)
+        tracker = DoudizhuTracker(config=self.cfg2)
+        tracker.get_cards_number(self.frame(['K', 'K']), 0.)
+        self.assertEqual(tracker.remain_cards['K'], 4)
+        tracker.get_cards_number(self.frame(['K', 'K']), 0.)
+        tracker.apply_config(self.cfg1)
         for _ in range(5):
             tracker.get_cards_number(self.frame([], 'player_played', ['K', 'K']), 0.)
         self.assertEqual(tracker.remain_cards['K'], 2)
@@ -83,7 +85,7 @@ class InitialHandContractTests(unittest.TestCase):
 
     def test_separate_own_single_kings_only_change_history_and_new_round_resets(self) -> None:
         """经过空区的两手本家K都只更新历史，换局才重新扣新手牌。"""
-        tracker = DoudizhuTracker()
+        tracker = DoudizhuTracker(config=self.cfg1)
         tracker.get_cards_number(self.frame(['K']), 0.)
         tracker.get_cards_number(self.frame(['K']), 0.)
         tracker.get_cards_number(self.frame([], 'player_played', ['K']), 0.)
@@ -96,10 +98,10 @@ class InitialHandContractTests(unittest.TestCase):
         tracker.begin_waiting('test')
         self.assertEqual(tracker.remain_cards['K'], 4)
         self.assertEqual(tracker.show_cards['self'], [])
-        with patch.object(settings, 'FRAME_LENGTH', 2):
-            tracker.get_cards_number(self.frame(['K', 'K']), 0.)
-            self.assertEqual(tracker.remain_cards['K'], 4)
-            tracker.get_cards_number(self.frame(['K', 'K']), 0.)
+        tracker.apply_config(self.cfg2)
+        tracker.get_cards_number(self.frame(['K', 'K']), 0.)
+        self.assertEqual(tracker.remain_cards['K'], 4)
+        tracker.get_cards_number(self.frame(['K', 'K']), 0.)
         self.assertEqual(tracker.remain_cards['K'], 2)
         self.assertEqual(tracker.show_cards['self'], [])
         tracker.reset()
@@ -107,7 +109,7 @@ class InitialHandContractTests(unittest.TestCase):
 
     def test_own_play_disagreeing_with_initial_hand_still_cannot_change_counts(self) -> None:
         """即使本家牌面与首扣矛盾，也不能额外扣牌或改写原始手牌。"""
-        tracker = DoudizhuTracker()
+        tracker = DoudizhuTracker(config=self.cfg1)
         tracker.get_cards_number(self.frame(['A']), 0.)
         tracker.get_cards_number(self.frame(['A']), 0.)
         before = dict(tracker.remain_cards)
@@ -123,8 +125,12 @@ class InitialHandContractTests(unittest.TestCase):
         for mode in ('off', 'recording', 'paused'):
             with self.subTest(mode=mode), tempfile.TemporaryDirectory(dir='tests/.tmp') as directory:
                 recorder = DiagnosticRecorder(directory)
+                store = settings.create_memory_store(
+                    AppConfig(frame_length=1, debug_mode=False, opening_trigger="bottom_only", full_diagnostics=mode != 'off')
+                )
                 controller = GameController.__new__(GameController)
-                controller.tracker = DoudizhuTracker()
+                controller._config_store = store
+                controller.tracker = DoudizhuTracker(config=store.current)
                 controller.last_performance = {}
                 controller.request_context = (1, 0)
                 controller._diagnostic_round = 0
@@ -146,8 +152,7 @@ class InitialHandContractTests(unittest.TestCase):
 
                 controller._detect_frame = Mock(side_effect=process)
                 try:
-                    with patch.object(settings, 'FULL_DIAGNOSTICS', mode != 'off'):
-                        controller.attach_diagnostics(recorder)
+                    controller.attach_diagnostics(recorder)
                     result: list[dict[str, object]] = []
                     for index in range(len(self.sequence())):
                         if mode == 'paused' and index == 4:

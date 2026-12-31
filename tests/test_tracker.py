@@ -1,9 +1,9 @@
 """斗地主统计口径与运行时帧长度的回归测试。"""
 
 import unittest
-from unittest.mock import patch
 
 from config import settings
+from config.app_config import AppConfig
 from core.games.doudizhu import DoudizhuTracker
 
 
@@ -11,11 +11,8 @@ class TrackerTests(unittest.TestCase):
     """用确定的检测帧验证扣牌和连续帧确认。"""
 
     def setUp(self) -> None:
-        """隔离运行配置，禁止测试保存截图。"""
-        changes = patch.multiple(settings, FRAME_LENGTH=1, DEBUG_MODE=False)
-        changes.start()
-        self.addCleanup(changes.stop)
-        self.tracker = DoudizhuTracker()
+        """通过不可变配置对象隔离测试，零全局补丁。"""
+        self.tracker = DoudizhuTracker(config=AppConfig(frame_length=1, debug_mode=False))
         self.frame = {region["key"]: [] for region in settings.LAYOUT_REGIONS}
         self.frame["landlord_cards"] = ["3", "4", "5"]
         self.frame["player_hand"] = ["A"] + ["3"]*4 + ["4"]*4 + ["5"]*4 + ["6"]*4
@@ -48,7 +45,7 @@ class TrackerTests(unittest.TestCase):
 
     def test_frame_confirmation_ignores_order_but_keeps_card_multiplicity(self) -> None:
         """连续确认不比较排列，但必须区分AAK与AKK的张数。"""
-        settings.FRAME_LENGTH = 2
+        self.tracker.apply_config(AppConfig(frame_length=2, debug_mode=False))
         self.assertTrue(self.tracker._check_card([['A', 'A', 'K'], ['K', 'A', 'A']]))
         self.assertFalse(self.tracker._check_card([['A', 'A', 'K'], ['K', 'K', 'A']]))
 
@@ -56,7 +53,7 @@ class TrackerTests(unittest.TestCase):
         """显示顺序变化后实际完成确认，诊断不能仍然报告该区域待确认。"""
         from core.diagnostics.state import decision_reasons, tracker_snapshot
         self.feed(1)
-        settings.FRAME_LENGTH = 2
+        self.tracker.apply_config(AppConfig(frame_length=2, debug_mode=False))
         self.frame['opponent_left'] = ['8', '9', '10', 'J', 'Q']
         self.feed(1)
         before = tracker_snapshot(self.tracker)
@@ -92,9 +89,9 @@ class TrackerTests(unittest.TestCase):
 
     def test_lower_frame_length_takes_effect_on_next_frame(self) -> None:
         """从六帧改为一帧后，下一帧立即确认新出牌。"""
-        settings.FRAME_LENGTH = 6
+        self.tracker.apply_config(AppConfig(frame_length=6, debug_mode=False))
         self.feed(6)
-        settings.FRAME_LENGTH = 1
+        self.tracker.apply_config(AppConfig(frame_length=1, debug_mode=False))
         self.frame["opponent_left"] = ["2"]
         self.feed()
         self.assertEqual(self.tracker.show_cards["left"], [["2"]])
@@ -103,7 +100,7 @@ class TrackerTests(unittest.TestCase):
     def test_raise_frame_length_waits_for_enough_frames(self) -> None:
         """提高确认阈值后必须收集足够的新帧。"""
         self.feed()
-        settings.FRAME_LENGTH = 3
+        self.tracker.apply_config(AppConfig(frame_length=3, debug_mode=False))
         self.frame["opponent_left"] = ["2"]
         self.feed(2)
         self.assertEqual(self.tracker.show_cards["left"], [])
@@ -162,8 +159,7 @@ class TrackerTests(unittest.TestCase):
 
     def test_invalid_play_ignored_and_un_cleared_subset_never_re_deducts(self) -> None:
         """复现9-8-7-6-5边缘漏检成8-7-6-5，以及合法真子集闪烁和补全差集扣牌。"""
-        settings.FRAME_LENGTH = 1
-        self.tracker = DoudizhuTracker()
+        self.tracker = DoudizhuTracker(config=AppConfig(frame_length=1, debug_mode=False))
         self.feed(1)
         before_first = dict(self.tracker.remain_cards)
         # 1) 真实出牌 9-8-7-6-5，中间边缘9漏检变成8-7-6-5（非法）再恢复
@@ -203,8 +199,7 @@ class TrackerTests(unittest.TestCase):
 
     def test_single_empty_frame_breaks_subset_superset_but_keeps_same_play_gate(self) -> None:
         """1 帧明确空即解除真子集/超集归并，同时保持同牌重出需满 FRAME_LENGTH 帧且未知帧不误解除。"""
-        settings.FRAME_LENGTH = 3
-        self.tracker = DoudizhuTracker()
+        self.tracker = DoudizhuTracker(config=AppConfig(frame_length=3, debug_mode=False))
         self.feed(3)
 
         # 1) 快过牌超集：['3'] × 3 → 1 帧空 [] → ['3', '3'] × 3，必须按新手牌扣足 3 张 3

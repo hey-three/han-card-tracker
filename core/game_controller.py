@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, cast
 import time
 import traceback
 
+from config.app_config import AppConfig, ConfigStore
 import config.settings as settings
 from config.packing_profile import PACKED_INPUT_SIZE, stage_selection
 from core.diagnostics import DiagnosticFrame, DiagnosticRecorder
@@ -58,29 +59,32 @@ class GameController:
         last_performance: 当前子进程阶段耗时快照，经过回执传回 UI。
     """
 
-    def __init__(self, layout_name: str | None = None) -> None:
+    def __init__(self, layout_name: str | None = None, *, config_store: ConfigStore | None = None) -> None:
         """初始化游戏控制器，创建截图器、检测器、分析器和 Tracker。
 
         Args:
             layout_name: 布局名称。为 None 时自动使用第一个可用配置。
+            config_store: 可选配置管家；省略时使用进程默认配置管家。
         """
+        self._config_store: ConfigStore = config_store if config_store is not None else settings.get_store()
         self.game_name: str = settings.GAME_NAME
-        
-        if layout_name is None or layout_name not in settings.WINDOW_LAYOUTS:
-            available_layouts = list(settings.WINDOW_LAYOUTS.keys())
+
+        layouts = self.config.window_layouts
+        if layout_name is None or layout_name not in layouts:
+            available_layouts = list(layouts.keys())
             if available_layouts:
                 layout_name = available_layouts[0]
             else:
                 raise ValueError("WINDOW_LAYOUTS 字典为空，没有可用的配置")
-        
+
         self.layout_name: str = layout_name
-        self.layout_config: settings.LayoutConfig = settings.validate_layout(settings.WINDOW_LAYOUTS[self.layout_name])
-        
-        self.yolo_inferencer: YoloInferencer = self._create_inferencer()
+        self.layout_config: settings.LayoutConfig = self._config_store.validate_layout(layouts[self.layout_name])
+
+        self.yolo_inferencer: YoloInferencer = self._create_inferencer(self.config)
         self.layout_analyzer: LayoutAnalyzer | AutoLayoutAnalyzer = self._create_analyzer(self.layout_config)
         window_title: str = self.layout_config["window_title"]
         self.screen_capture: ScreenCapture = ScreenCapture(window_title)
-        self.tracker: BaseCardTracker = create_tracker(self.game_name, layout_name)
+        self.tracker: BaseCardTracker = create_tracker(self.game_name, layout_name, config=self.config)
         self.last_screenshot_jpeg: bytes | None = None
         self.last_screenshot_regions: dict[str, tuple[float, float, float, float]] = {}
         self.packed_pipeline = PackedPipeline()
@@ -90,6 +94,11 @@ class GameController:
         self._last_capture_size: tuple[int, int] | None = None
         self.request_context = (0, 0)
         self._diagnostic_round = 0
+
+    @property
+    def config(self) -> AppConfig:
+        """返回当前控制器持有的最新不可变配置快照。"""
+        return self._config_store.current
 
     def start_frame_buffer(self) -> None:
         """在推理子进程中启动双线程单槽异步采集与拼图缓冲。"""
@@ -119,9 +128,9 @@ class GameController:
         packed_mode = False
         if not is_auto:
             recording = self.tracker.state == settings.STARTED_RECORD_CARD
-            hand_only = settings.OPENING_TRIGGER == "hand_only"
+            hand_only = self.config.opening_trigger == "hand_only"
             names, selected = stage_selection(self.layout_config["layout"], recording, hand_only=hand_only)
-            if settings.PACKED_INFERENCE:
+            if self.config.packed_inference:
                 packed_mode = True
                 regions = tuple(selected)
                 last_size = getattr(self, "_last_capture_size", None)
@@ -129,7 +138,7 @@ class GameController:
                     scales = tuple(self.packed_pipeline.scale_weights(last_size, self.layout_config["layout"], names))
                 else:
                     scales = tuple(self.packed_pipeline.scale_profile.weights(names))
-        pace = max(0.015, min(0.05, float(settings.DETECT_INTERVAL_SEC) / 4.0))
+        pace = max(0.015, min(0.05, float(self.config.detect_interval_sec) / 4.0))
         return CaptureSpec(
             window_title=self.layout_config["window_title"],
             packed_mode=packed_mode,
@@ -158,8 +167,8 @@ class GameController:
         """
         self.diagnostics = recorder
         self._diagnostic_round = 0
-        recorder.set_disk_limit(settings.diagnostic_disk_bytes())
-        recorder.set_enabled(settings.FULL_DIAGNOSTICS)
+        recorder.set_disk_limit(self._config_store.diagnostic_disk_bytes())
+        recorder.set_enabled(self.config.full_diagnostics)
 
     def _sync_diagnostic_round(self, before_state: int) -> None:
         """在活跃诊断会话期间记录开局边界，关闭期间不空转递增局号。
@@ -186,6 +195,7 @@ class GameController:
             layout_name=self.layout_name,
             layout_config=self.layout_config,
             yolo_inferencer=self.yolo_inferencer,
+            config=self.config,
         )
 
     def _model_canvas_size(self) -> tuple[int, int]:
@@ -236,6 +246,7 @@ class GameController:
             getattr(self, '_diagnostic_round', 0),
             self.last_performance,
             preparation_ms,
+            self.config.frame_length,
         )
         self.last_performance["controller_ms"] = (time.perf_counter()-controller_started)*1000
         return result
@@ -306,9 +317,9 @@ class GameController:
             scales = None
             if not isinstance(self.layout_analyzer, AutoLayoutAnalyzer):
                 recording = self.tracker.state == settings.STARTED_RECORD_CARD
-                hand_only = settings.OPENING_TRIGGER == "hand_only"
+                hand_only = self.config.opening_trigger == "hand_only"
                 names, selected = stage_selection(self.layout_config["layout"], recording, hand_only=hand_only)
-                if settings.PACKED_INFERENCE:
+                if self.config.packed_inference:
                     regions = selected
                     if img is not None:
                         scales = self.packed_pipeline.scale_weights(img.size, self.layout_config['layout'], names)
@@ -320,7 +331,7 @@ class GameController:
                 trace=trace, joker_labels=joker_labels, jack_labels=jack_labels,
             )
         detected = time.perf_counter()
-        if settings.SHOW_CURRENT_SCREENSHOT:
+        if self.config.show_current_screenshot:
             self.last_screenshot_jpeg, preview_ms = encode_preview_jpeg(self.packed_pipeline.last_input)
         else:
             preview_ms = 0.0
@@ -352,7 +363,7 @@ class GameController:
         if isinstance(self.layout_analyzer, AutoLayoutAnalyzer):
             if not isinstance(self.tracker, DoudizhuTracker):
                 raise ValueError("自动布局仅支持斗地主")
-            observation = self.layout_analyzer.observe(cards, size, settings.FRAME_LENGTH)
+            observation = self.layout_analyzer.observe(cards, size, self.config.frame_length)
             region_boxes = observation.as_boxes()
             known_regions = set(region_boxes)
         else:
@@ -380,7 +391,7 @@ class GameController:
                                      visual_filter_ms=visual_filter_ms,
                                      preview_ms=preview_ms,
                                      layout_save_ms=(finished-detected)*1000-preview_ms, pipeline_ms=(finished-started)*1000)
-        if settings.DEBUG_MODE:
+        if self.config.debug_mode:
             print(f"[Pipeline] {self.packed_pipeline.route} {self.last_performance}")
         record_diagnostic_payload(
             trace,
@@ -436,8 +447,8 @@ class GameController:
             return self.layout_analyzer.last_observation.message + " · " + self.packed_pipeline.route + suffix
         state = "记牌中"
         if isinstance(self.tracker, DoudizhuTracker) and self.tracker.state != settings.STARTED_RECORD_CARD:
-            required = max(1, int(settings.FRAME_LENGTH))
-            if settings.OPENING_TRIGGER == "hand_only":
+            required = max(1, int(self.config.frame_length))
+            if self.config.opening_trigger == "hand_only":
                 progress = self.tracker.hand_confirm_progress
                 if progress > 0:
                     state = f"手牌稳定确认 {progress}/{required}"
@@ -466,11 +477,14 @@ class GameController:
             return AutoLayoutAnalyzer(limits)
         return LayoutAnalyzer(config)
 
-    def _create_inferencer(self) -> YoloInferencer:
+    def _create_inferencer(self, config: AppConfig | None = None) -> YoloInferencer:
         """延迟加载重型依赖并创建推理器。
 
+        Args:
+            config: 可选的不可变运行时配置快照；省略时使用当前配置。
+
         Returns:
-            按当前子进程配置创建的推理器。
+            按指定配置创建的推理器。
 
         Raises:
             ImportError: 缺少推理依赖。
@@ -479,7 +493,7 @@ class GameController:
         """
         from core.vision.yolo_inferencer import YoloInferencer
 
-        return YoloInferencer()
+        return YoloInferencer(config=config if config is not None else self.config)
 
     def switch_layout(self, layout_name: str, layout_config: object) -> None:
         """使用命令携带的完整布局，所有组件创建成功后一起替换。
@@ -497,20 +511,19 @@ class GameController:
             raise TypeError("布局名称必须是字符串")
         if not layout_name.strip():
             raise ValueError("布局名称不能为空")
-        config = settings.validate_layout(layout_config)
+        config = self._config_store.validate_layout(layout_config)
         analyzer = self._create_analyzer(config)
         capture = ScreenCapture(config["window_title"])
-        tracker = create_tracker(self.game_name, layout_name)
+        tracker = create_tracker(self.game_name, layout_name, config=self.config)
         self.layout_name, self.layout_config = layout_name, config
         self.layout_analyzer, self.screen_capture, self.tracker = analyzer, capture, tracker
         self.packed_pipeline = PackedPipeline()
-        settings.WINDOW_LAYOUTS[layout_name] = deepcopy(config)
-        settings.CURRENT_LAYOUT = layout_name
+        self._config_store.set_layout_in_memory(layout_name, config)
         self._last_capture_size = None
         self._sync_frame_buffer(invalidate=True)
 
     def switch_model(self, model_name: str) -> None:
-        """模型和 Tracker 都创建成功后才发布新状态。
+        """模型和 Tracker 都创建成功后才提交新配置快照，失败时原配置零污染。
 
         Args:
             model_name: 权重子目录名。
@@ -518,16 +531,12 @@ class GameController:
         Raises:
             TypeError: 名称类型错误。
             ValueError: 名称无效。
-            Exception: 模型或 Tracker 创建失败，恢复原配置和组件。
+            Exception: 模型或 Tracker 创建失败，原配置和组件保持不变。
         """
-        previous = settings.runtime_snapshot()
-        try:
-            settings.apply_runtime_settings({"YOLO_MODEL_NAME": model_name})
-            inferencer = self._create_inferencer()
-            tracker = create_tracker(self.game_name, self.layout_name)
-        except Exception:
-            settings.apply_runtime_settings(previous)
-            raise
+        candidate = self._config_store.preview_runtime_updates({"YOLO_MODEL_NAME": model_name})
+        inferencer = self._create_inferencer(candidate)
+        tracker = create_tracker(self.game_name, self.layout_name, config=candidate)
+        self._config_store.commit_runtime_config(candidate)
         self.yolo_inferencer, self.tracker = inferencer, tracker
         self.packed_pipeline = PackedPipeline()
         if isinstance(self.layout_analyzer, AutoLayoutAnalyzer):
@@ -535,7 +544,7 @@ class GameController:
         self._sync_frame_buffer(invalidate=True)
 
     def switch_device(self, device_name: str) -> None:
-        """设备切换成功后重建推理器并重置牌局；失败时保留原推理器、配置及牌局。
+        """设备切换成功后重建推理器并提交新快照；失败时保留原推理器、配置及牌局。
 
         Args:
             device_name: cpu 或 cuda。
@@ -545,14 +554,10 @@ class GameController:
             ValueError: 不支持的设备。
             Exception: 推理器或 Tracker 构造失败。
         """
-        previous = settings.DEVICE_CHOICE
-        try:
-            settings.apply_runtime_settings({"DEVICE_CHOICE": device_name})
-            inferencer = self._create_inferencer()
-            tracker = create_tracker(self.game_name, self.layout_name)
-        except Exception:
-            settings.DEVICE_CHOICE = previous
-            raise
+        candidate = self._config_store.preview_runtime_updates({"DEVICE_CHOICE": device_name})
+        inferencer = self._create_inferencer(candidate)
+        tracker = create_tracker(self.game_name, self.layout_name, config=candidate)
+        self._config_store.commit_runtime_config(candidate)
         self.yolo_inferencer, self.tracker = inferencer, tracker
         self.packed_pipeline = PackedPipeline()
         if isinstance(self.layout_analyzer, AutoLayoutAnalyzer):
@@ -560,7 +565,7 @@ class GameController:
         self._sync_frame_buffer(invalidate=True)
 
     def update_settings(self, updates: Mapping[str, object]) -> None:
-        """应用允许热更新的参数，禁止绕过组件切换流程。
+        """应用允许热更新的参数并向子组件推送最新只读快照，禁止绕过组件切换流程。
 
         Args:
             updates: 可热更新的运行时属性。
@@ -576,11 +581,7 @@ class GameController:
         }
         if not set(updates).issubset(allowed):
             raise ValueError("存在不能直接热更新的属性")
-        previous = settings.runtime_snapshot()
-        settings.apply_runtime_settings(updates)
-        if "OPENING_TRIGGER" in updates and isinstance(self.tracker, DoudizhuTracker):
-            if self.tracker.state == settings.WAIT_BEGIN:
-                self.tracker._bottom_start_frames = 0
+        candidate = self._config_store.preview_runtime_updates(updates)
         if 'FULL_DIAGNOSTICS' in updates or 'DIAGNOSTIC_DISK_GIB' in updates:
             recorder = getattr(self, 'diagnostics', None)
             old_quota = recorder.limits.disk if recorder is not None else None
@@ -590,21 +591,28 @@ class GameController:
                     raise RuntimeError('诊断服务尚未初始化')
                 was_active = recorder.status().get('state') in ('starting', 'recording', 'backpressure')
                 if 'DIAGNOSTIC_DISK_GIB' in updates:
-                    recorder.set_disk_limit(settings.diagnostic_disk_bytes())
+                    recorder.set_disk_limit(candidate.diagnostic_disk_bytes(cpu_only_build=self._config_store.cpu_only_build))
                 if 'FULL_DIAGNOSTICS' in updates:
-                    recorder.set_enabled(settings.FULL_DIAGNOSTICS)
-                    if settings.FULL_DIAGNOSTICS and not was_active:
+                    recorder.set_enabled(candidate.full_diagnostics)
+                    if candidate.full_diagnostics and not was_active:
                         self._diagnostic_round = 0
             except Exception:
                 self._diagnostic_round = old_round
-                settings.apply_runtime_settings(previous)
                 if recorder is not None and old_quota is not None:
                     recorder.set_disk_limit(old_quota)
                 raise
+        self._config_store.commit_runtime_config(candidate)
+        self.tracker.apply_config(candidate)
+        if "OPENING_TRIGGER" in updates and isinstance(self.tracker, DoudizhuTracker):
+            if self.tracker.state == settings.WAIT_BEGIN:
+                self.tracker._bottom_start_frames = 0
         if "PACKED_INFERENCE" in updates:
             self.packed_pipeline = PackedPipeline()
-        self.yolo_inferencer.yolo_conf = settings.YOLO_CONFIDENCE_THRESHOLD
-        self.yolo_inferencer.yolo_iou = settings.YOLO_IOU_THRESHOLD
+        if hasattr(self.yolo_inferencer, "apply_config"):
+            self.yolo_inferencer.apply_config(candidate)
+        else:
+            self.yolo_inferencer.yolo_conf = candidate.yolo_confidence_threshold
+            self.yolo_inferencer.yolo_iou = candidate.yolo_iou_threshold
         self._sync_frame_buffer(invalidate=True)
 
     def execute_command(self, name: str, payload: object) -> None:

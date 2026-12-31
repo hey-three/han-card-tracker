@@ -4,6 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from config import settings
+from config.app_config import AppConfig
 from core.games.doudizhu import DoudizhuTracker
 from core.games.doudizhu_rules import compute_hand_superset_diff
 
@@ -31,11 +32,10 @@ class BottomStartGateTests(unittest.TestCase):
     """验证仅底牌与仅手牌两种触发机制及手牌真子集增量补扣契约。"""
 
     def setUp(self) -> None:
-        """隔离确认设置，不读写用户配置。"""
-        self.enterContext(patch.multiple(
-            settings, FRAME_LENGTH=3, DEBUG_MODE=False, OPENING_TRIGGER="bottom_only", RESET_TIME=3.0,
-        ))
-        self.tracker = DoudizhuTracker()
+        """通过依赖注入构造隔离的斗地主跟踪器，不依赖全局状态。"""
+        self.tracker = DoudizhuTracker(
+            config=AppConfig(frame_length=3, debug_mode=False, opening_trigger="bottom_only", reset_time=3.0)
+        )
 
     def feed(
         self, bottom: list[str] | None, hand: list[str] | None, *,
@@ -66,8 +66,10 @@ class BottomStartGateTests(unittest.TestCase):
     def test_bottom_gate_follows_configured_frame_length(self) -> None:
         """仅底牌开局门槛统一跟随设置的 FRAME_LENGTH（1、3、5 帧）。"""
         for required in (1, 3, 5):
-            with self.subTest(required=required), patch.object(settings, "FRAME_LENGTH", required):
-                self.tracker = DoudizhuTracker()
+            with self.subTest(required=required):
+                self.tracker = DoudizhuTracker(
+                    config=AppConfig(frame_length=required, debug_mode=False, opening_trigger="bottom_only")
+                )
                 for index in range(required - 1):
                     self.feed(["3"], ["A", "K"])
                     self.assertEqual(self.tracker.state, settings.WAIT_BEGIN, index)
@@ -123,7 +125,8 @@ class BottomStartGateTests(unittest.TestCase):
     def test_bottom_only_accumulates_hand_during_opening_for_same_frame_or_next_frame_deduction(self) -> None:
         """仅底牌模式下底牌计数期间同步记录手牌滑窗：三帧手牌一致则第3帧同步扣牌，第2~4帧一致则第4帧扣牌。"""
         # 场景一：第 1~3 帧底牌都在且手牌连续一致，第 3 帧底牌确认开局的同时直接首扣手牌
-        self.tracker = DoudizhuTracker()
+        cfg = AppConfig(frame_length=3, debug_mode=False, opening_trigger="bottom_only")
+        self.tracker = DoudizhuTracker(config=cfg)
         self.feed(["3"], ["A", "K", "Q"])
         self.assertEqual(self.tracker.state, settings.WAIT_BEGIN)
         self.feed(["4"], ["A", "K", "Q"])
@@ -135,7 +138,7 @@ class BottomStartGateTests(unittest.TestCase):
         self.assertEqual(self.tracker.remain_cards["Q"], 3)
 
         # 场景二：第 1 帧手牌不稳，第 2、3 帧手牌稳定且底牌在第 3 帧完成开局 -> 第 3 帧进 HAS_STARTED，第 4 帧滑窗凑满 3 帧立刻首扣
-        self.tracker = DoudizhuTracker()
+        self.tracker = DoudizhuTracker(config=cfg)
         self.feed(["3"], ["3", "4"])
         self.assertEqual(self.tracker.state, settings.WAIT_BEGIN)
         self.feed(["4"], ["A", "K", "Q"])
@@ -151,94 +154,98 @@ class BottomStartGateTests(unittest.TestCase):
 
     def test_bottom_only_mode_never_starts_without_bottom_cards(self) -> None:
         """默认仅底牌模式下，无底牌时即使手牌满 17/20 张或配对手出牌也不开局。"""
-        with patch.object(settings, "OPENING_TRIGGER", "bottom_only"):
-            self.tracker = DoudizhuTracker()
-            for _ in range(4):
-                self.feed([], HAND_20)
-            for _ in range(4):
-                self.feed([], HAND_17, left_play=["A", "A"])
-            self.assertEqual(self.tracker.state, settings.WAIT_BEGIN)
-            self.assertEqual(sum(self.tracker.remain_cards.values()), 54)
-            for _ in range(3):
-                self.feed(["3"], HAND_20)
-            self.assertEqual(self.tracker.state, settings.STARTED_RECORD_CARD)
-            self.assertEqual(sum(self.tracker.remain_cards.values()), 34)
+        self.tracker = DoudizhuTracker(
+            config=AppConfig(frame_length=3, debug_mode=False, opening_trigger="bottom_only")
+        )
+        for _ in range(4):
+            self.feed([], HAND_20)
+        for _ in range(4):
+            self.feed([], HAND_17, left_play=["A", "A"])
+        self.assertEqual(self.tracker.state, settings.WAIT_BEGIN)
+        self.assertEqual(sum(self.tracker.remain_cards.values()), 54)
+        for _ in range(3):
+            self.feed(["3"], HAND_20)
+        self.assertEqual(self.tracker.state, settings.STARTED_RECORD_CARD)
+        self.assertEqual(sum(self.tracker.remain_cards.values()), 34)
 
     def test_hand_only_starts_immediately_on_any_valid_hand_without_17_or_20_limit(self) -> None:
         """仅手牌模式下无需底牌、亦无需17/20张门槛，任意合法非空手牌稳定即直接开局扣牌。"""
-        with patch.multiple(settings, OPENING_TRIGGER="hand_only", FRAME_LENGTH=3):
-            self.tracker = DoudizhuTracker()
-            # 即使底牌区持续有杂讯而手牌为空，也绝不提前开局
-            for _ in range(5):
-                self.feed(["A", "K", "Q"], [])
-            self.assertEqual(self.tracker.state, settings.WAIT_BEGIN)
-            self.assertEqual(sum(self.tracker.remain_cards.values()), 54)
+        self.tracker = DoudizhuTracker(
+            config=AppConfig(frame_length=3, debug_mode=False, opening_trigger="hand_only")
+        )
+        # 即使底牌区持续有杂讯而手牌为空，也绝不提前开局
+        for _ in range(5):
+            self.feed(["A", "K", "Q"], [])
+        self.assertEqual(self.tracker.state, settings.WAIT_BEGIN)
+        self.assertEqual(sum(self.tracker.remain_cards.values()), 54)
 
-            # 仅有 3 张手牌 ['3', '4', '5'] 且底牌缺失/为空，满 FRAME_LENGTH 帧即直接开局并扣除
-            for _ in range(2):
-                self.feed(None, ["3", "4", "5"])
-                self.assertEqual(self.tracker.state, settings.WAIT_BEGIN)
+        # 仅有 3 张手牌 ['3', '4', '5'] 且底牌缺失/为空，满 FRAME_LENGTH 帧即直接开局并扣除
+        for _ in range(2):
             self.feed(None, ["3", "4", "5"])
-            self.assertEqual(self.tracker.state, settings.STARTED_RECORD_CARD)
-            self.assertEqual(sum(self.tracker.remain_cards.values()), 51)
-            for rank in ("3", "4", "5"):
-                self.assertEqual(self.tracker.remain_cards[rank], 3)
+            self.assertEqual(self.tracker.state, settings.WAIT_BEGIN)
+        self.feed(None, ["3", "4", "5"])
+        self.assertEqual(self.tracker.state, settings.STARTED_RECORD_CARD)
+        self.assertEqual(sum(self.tracker.remain_cards.values()), 51)
+        for rank in ("3", "4", "5"):
+            self.assertEqual(self.tracker.remain_cards[rank], 3)
 
     def test_hand_only_proper_subset_to_superset_deducts_only_difference(self) -> None:
         """仅手牌模式下 345 → 345678910 → 17张 → 20张逐步超集补全时，不重复扣旧牌、仅扣新增差集。"""
-        with patch.multiple(settings, OPENING_TRIGGER="hand_only", FRAME_LENGTH=1):
-            self.tracker = DoudizhuTracker()
-            # 第一阶段：仅识别到 ['3', '4', '5']，直接扣掉这 3 张
-            self.feed([], ["3", "4", "5"])
-            self.assertEqual(self.tracker.state, settings.STARTED_RECORD_CARD)
-            self.assertEqual(sum(self.tracker.remain_cards.values()), 51)
-            for rank in ("3", "4", "5"):
-                self.assertEqual(self.tracker.remain_cards[rank], 3)
+        self.tracker = DoudizhuTracker(
+            config=AppConfig(frame_length=1, debug_mode=False, opening_trigger="hand_only")
+        )
+        # 第一阶段：仅识别到 ['3', '4', '5']，直接扣掉这 3 张
+        self.feed([], ["3", "4", "5"])
+        self.assertEqual(self.tracker.state, settings.STARTED_RECORD_CARD)
+        self.assertEqual(sum(self.tracker.remain_cards.values()), 51)
+        for rank in ("3", "4", "5"):
+            self.assertEqual(self.tracker.remain_cards[rank], 3)
 
-            # 第二阶段：识别到 ['3', '4', '5', '6', '7', '8', '9', '10']（原 345 为真子集），只扣 6~10
-            expanded = ["3", "4", "5", "6", "7", "8", "9", "10"]
-            self.feed([], expanded)
-            self.assertEqual(sum(self.tracker.remain_cards.values()), 54 - 8)
-            for rank in expanded:
-                self.assertEqual(self.tracker.remain_cards[rank], 3)
-            self.assertEqual(self.tracker._initial_hand, expanded)
+        # 第二阶段：识别到 ['3', '4', '5', '6', '7', '8', '9', '10']（原 345 为真子集），只扣 6~10
+        expanded = ["3", "4", "5", "6", "7", "8", "9", "10"]
+        self.feed([], expanded)
+        self.assertEqual(sum(self.tracker.remain_cards.values()), 54 - 8)
+        for rank in expanded:
+            self.assertEqual(self.tracker.remain_cards[rank], 3)
+        self.assertEqual(self.tracker._initial_hand, expanded)
 
-            # 中途局部遮挡或闪烁变回真子集 ['3', '4']，绝不重扣也不回退已记手牌基线
-            self.feed([], ["3", "4"])
-            self.assertEqual(sum(self.tracker.remain_cards.values()), 54 - 8)
-            self.assertEqual(self.tracker._initial_hand, expanded)
+        # 中途局部遮挡或闪烁变回真子集 ['3', '4']，绝不重扣也不回退已记手牌基线
+        self.feed([], ["3", "4"])
+        self.assertEqual(sum(self.tracker.remain_cards.values()), 54 - 8)
+        self.assertEqual(self.tracker._initial_hand, expanded)
 
-            # 第三阶段：叫地主补齐至包含上述 8 张的 17 张手牌（含多张同点），仅补扣新增 9 张
-            bidding_17 = ["3", "3", "4", "5", "6", "7", "8", "9", "10", "J", "J", "Q", "Q", "K", "A", "2", "小"]
-            self.feed([], bidding_17)
-            self.assertEqual(sum(self.tracker.remain_cards.values()), 54 - 17)
-            self.assertEqual(self.tracker.remain_cards["3"], 2)
-            self.assertEqual(self.tracker.remain_cards["J"], 2)
-            self.assertEqual(self.tracker.remain_cards["小"], 0)
+        # 第三阶段：叫地主补齐至包含上述 8 张的 17 张手牌（含多张同点），仅补扣新增 9 张
+        bidding_17 = ["3", "3", "4", "5", "6", "7", "8", "9", "10", "J", "J", "Q", "Q", "K", "A", "2", "小"]
+        self.feed([], bidding_17)
+        self.assertEqual(sum(self.tracker.remain_cards.values()), 54 - 17)
+        self.assertEqual(self.tracker.remain_cards["3"], 2)
+        self.assertEqual(self.tracker.remain_cards["J"], 2)
+        self.assertEqual(self.tracker.remain_cards["小"], 0)
 
-            # 第四阶段：抢到地主补入 3 张底牌 ['K', '2', '大'] 变为 20 张超集，自动补扣 3 张底牌
-            landlord_20 = [*bidding_17, "K", "2", "大"]
-            self.feed([], landlord_20)
-            self.assertEqual(sum(self.tracker.remain_cards.values()), 34)
-            self.assertEqual(self.tracker.remain_cards["K"], 2)
-            self.assertEqual(self.tracker.remain_cards["2"], 2)
-            self.assertEqual(self.tracker.remain_cards["大"], 0)
+        # 第四阶段：抢到地主补入 3 张底牌 ['K', '2', '大'] 变为 20 张超集，自动补扣 3 张底牌
+        landlord_20 = [*bidding_17, "K", "2", "大"]
+        self.feed([], landlord_20)
+        self.assertEqual(sum(self.tracker.remain_cards.values()), 34)
+        self.assertEqual(self.tracker.remain_cards["K"], 2)
+        self.assertEqual(self.tracker.remain_cards["2"], 2)
+        self.assertEqual(self.tracker.remain_cards["大"], 0)
 
-            # 第五阶段：开始出牌后手牌减少（非超集），甚至出现单张误检替换，也绝不误触发补扣
-            after_play = [c for c in landlord_20 if c != "大"]
-            self.feed([], after_play, self_play=["大"])
-            self.assertEqual(sum(self.tracker.remain_cards.values()), 34)
-            self.assertEqual(self.tracker.show_cards["self"], [["大"]])
-            non_superset_glitch = ["4" if idx == 0 else c for idx, c in enumerate(after_play)]
-            self.feed([], non_superset_glitch)
-            self.assertEqual(sum(self.tracker.remain_cards.values()), 34)
+        # 第五阶段：开始出牌后手牌减少（非超集），甚至出现单张误检替换，也绝不误触发补扣
+        after_play = [c for c in landlord_20 if c != "大"]
+        self.feed([], after_play, self_play=["大"])
+        self.assertEqual(sum(self.tracker.remain_cards.values()), 34)
+        self.assertEqual(self.tracker.show_cards["self"], [["大"]])
+        non_superset_glitch = ["4" if idx == 0 else c for idx, c in enumerate(after_play)]
+        self.feed([], non_superset_glitch)
+        self.assertEqual(sum(self.tracker.remain_cards.values()), 34)
 
     def test_hand_only_round_ends_by_empty_hand_even_if_bottom_stays_nonempty(self) -> None:
         """仅手牌模式下，即便顶部底牌常驻或有杂讯，手牌清空满帧数和时长也能正常结束并开启下局。"""
         now = 0.0
-        with patch.multiple(settings, OPENING_TRIGGER="hand_only", FRAME_LENGTH=3, RESET_TIME=3.0), \
-                patch("core.games.doudizhu.monotonic", side_effect=lambda: now):
-            self.tracker = DoudizhuTracker()
+        with patch("core.games.doudizhu.monotonic", side_effect=lambda: now):
+            self.tracker = DoudizhuTracker(
+                config=AppConfig(frame_length=3, debug_mode=False, opening_trigger="hand_only", reset_time=3.0)
+            )
             for _ in range(3):
                 now += 0.5
                 self.feed(["2"], ["3", "3", "3"])
@@ -272,9 +279,10 @@ class BottomStartGateTests(unittest.TestCase):
     def test_bottom_only_recording_ends_purely_on_empty_hand_ignoring_bottom(self) -> None:
         """仅底牌模式下进入记牌阶段后不再依赖底牌，即使底牌仍存在，手牌清空满帧与时长即结束并重置。"""
         now = 0.0
-        with patch.multiple(settings, OPENING_TRIGGER="bottom_only", FRAME_LENGTH=3, RESET_TIME=3.0), \
-                patch("core.games.doudizhu.monotonic", side_effect=lambda: now):
-            self.tracker = DoudizhuTracker()
+        with patch("core.games.doudizhu.monotonic", side_effect=lambda: now):
+            self.tracker = DoudizhuTracker(
+                config=AppConfig(frame_length=3, debug_mode=False, opening_trigger="bottom_only", reset_time=3.0)
+            )
             for _ in range(3):
                 now += 0.5
                 self.feed(["2"], ["A", "K"])

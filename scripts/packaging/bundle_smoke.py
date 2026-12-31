@@ -28,10 +28,11 @@ def model_probe(device: str, results: Queue) -> None:
         if settings.CPU_ONLY_BUILD and torch.version.cuda is not None:
             raise RuntimeError('CPU版意外包含CUDA版PyTorch')
         torch.set_num_threads(2)
+        store = settings.create_memory_store()
         records = []
-        for name in settings._scan_model_dirs():
-            settings.apply_runtime_settings({'DEVICE_CHOICE': device, 'YOLO_MODEL_NAME': name})
-            detector = YoloInferencer()
+        for name in store.available_models():
+            cfg = store.apply_runtime_updates({'DEVICE_CHOICE': device, 'YOLO_MODEL_NAME': name})
+            detector = YoloInferencer(config=cfg)
             raw, elapsed = detector.detect(Image.new('RGB', (853, 479), (90, 90, 90)))
             if raw is None or detector.device != device:
                 raise RuntimeError(f'{name}未返回预期设备的检测结果')
@@ -67,12 +68,13 @@ def verify_bundle(report: Path, device: str) -> int:
         from config import settings
         from ui.windows.launcher_window import LauncherWindow
         from ui.windows.tracker_window import CardUI
-        settings.apply_runtime_settings({'DEVICE_CHOICE': device})
+        store = settings.get_store()
+        store.apply_runtime_updates({'DEVICE_CHOICE': device})
         app = QApplication.instance() or QApplication([])
         font = QFont('Microsoft YaHei', 9)
         font.setPixelSize(14)
         app.setFont(font)
-        window = CardUI()
+        window = CardUI(config_store=store)
         worker_errors: list[str] = []
         window.worker.error.connect(worker_errors.append)
         window.is_paused = True
@@ -89,7 +91,7 @@ def verify_bundle(report: Path, device: str) -> int:
         result['worker_state'] = window.worker.state
         if window.worker.state != 'ready':
             raise RuntimeError(f'冻结推理子进程未就绪：{window.worker.state}；{worker_errors}')
-        launcher = LauncherWindow(window)
+        launcher = LauncherWindow(window, config_store=store)
         guide = launcher.findChild(QLabel, 'AboutUsageGuideLink')
         if guide is None or not guide.openExternalLinks():
             raise RuntimeError('缺少使用说明入口')

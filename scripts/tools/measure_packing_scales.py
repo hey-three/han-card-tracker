@@ -77,24 +77,25 @@ def main() -> None:
     Raises:
         ValueError: 布局不存在、没有参考图或输出位置在项目外。
     """
-    root = Path(__file__).resolve().parents[1]
+    root = Path(__file__).resolve().parents[2]
     os.environ.setdefault("YOLO_CONFIG_DIR", str(root/"tests/.tmp/ultralytics"))
     from config import settings
 
+    cfg = settings.get_config()
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source-dir", type=Path, default=root/"tmp")
     parser.add_argument("--layout", required=True)
-    parser.add_argument("--model", type=Path, default=root/"yolo/weights"/settings.YOLO_MODEL_NAME/"best.pt")
+    parser.add_argument("--model", type=Path, default=root/"yolo/weights"/cfg.yolo_model_name/"best.pt")
     parser.add_argument("--output", type=Path, default=root/"tests/.tmp/v431-scale-measurements.json")
     args = parser.parse_args()
-    if args.layout not in settings.WINDOW_LAYOUTS or settings.WINDOW_LAYOUTS[args.layout].get("mode") == "auto":
+    if args.layout not in cfg.window_layouts or cfg.window_layouts[args.layout].get("mode") == "auto":
         raise ValueError("需要指定已框好五区的手动布局")
     if not args.output.resolve().is_relative_to(root):
         raise ValueError("报告必须保存在项目目录内")
     images = sorted(p for p in args.source_dir.iterdir() if p.suffix.lower() in (".png", ".jpg", ".jpeg"))
     if not images:
         raise ValueError("参考目录没有图片")
-    report = measure(images, args.model, settings.WINDOW_LAYOUTS[args.layout]["layout"])
+    report = measure(images, args.model, cfg.window_layouts[args.layout]["layout"])
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, ensure_ascii=False, indent=2)+"\n", encoding="utf-8")
     print(json.dumps({k: report[k] for k in ("reference_height", "summary", "scales")}, ensure_ascii=False, indent=2))

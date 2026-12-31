@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
 )
 
 from config import settings
+from config.app_config import ConfigStore
 from ui.controllers.capture_hide import AppWindowCaptureHider
 from ui.widgets.rect_canvas import REGION_NAME_CN, RectCanvas
 
@@ -61,6 +62,8 @@ class LayoutEditorDialog(QDialog):
         initial_layout_name: str | None = None,
         on_restore_topmost: Callable[[], None] | None = None,
         stay_on_top: bool = False,
+        *,
+        config_store: ConfigStore | None = None,
     ) -> None:
         """创建编辑窗口。
 
@@ -69,8 +72,10 @@ class LayoutEditorDialog(QDialog):
             initial_layout_name: 待编辑的已有布局。
             on_restore_topmost: 截图后恢复置顶的回调。
             stay_on_top: 是否置顶。
+            config_store: 可选配置管家；省略时使用进程默认配置管家。
         """
         super().__init__(parent)
+        self._config_store: ConfigStore = config_store if config_store is not None else settings.get_store()
         self.setWindowFlag(Qt.WindowType.WindowMinMaxButtonsHint, True)
         self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, stay_on_top)
         self.setObjectName("LayoutEditorDialog")
@@ -114,7 +119,7 @@ class LayoutEditorDialog(QDialog):
         top.addWidget(QLabel("布局名称:"), 0, 0)
         new_name = '新布局'
         number = 2
-        while new_name in settings.WINDOW_LAYOUTS:
+        while new_name in self._config_store.current.window_layouts:
             new_name = f'新布局 {number}'
             number += 1
         self.edit_layout_name = QLineEdit(initial_layout_name or new_name)
@@ -257,7 +262,7 @@ class LayoutEditorDialog(QDialog):
         Args:
             layout_name: 明确指定的已保存布局名称。
         """
-        cfg = get_layout_config(layout_name)
+        cfg = get_layout_config(layout_name, config_store=self._config_store)
         if cfg:
             title, _ = cfg
             if title:
@@ -265,7 +270,7 @@ class LayoutEditorDialog(QDialog):
                     self.combo_window_title.addItem(title)
                 self.combo_window_title.setCurrentText(title)
                 try:
-                    images = load_reference_images(layout_name, title)
+                    images = load_reference_images(layout_name, title, config_store=self._config_store)
                     if images:
                         self._set_reference_images(images, title, cfg[1] if isinstance(cfg[1], dict) else {})
                 except (OSError, ValueError) as exc:
@@ -424,7 +429,7 @@ class LayoutEditorDialog(QDialog):
             QMessageBox.warning(self, "提示", "截图失败，请确认窗口可见且标题正确")
             return
 
-        limit = max(1, int(settings.LAYOUT_REFERENCE_LIMIT))
+        limit = max(1, int(self._config_store.current.layout_reference_limit))
         # 同一窗口重截图追加参考图并保留草稿框选；换窗口清空旧窗口截图与框选。
         if self._captured_image is not None and self._captured_window_title == window_title:
             self._sync_draft_from_canvas()
@@ -435,13 +440,13 @@ class LayoutEditorDialog(QDialog):
             if self._editing_layout_name is None:
                 normalized = self._default_new_layout_regions()
             elif self._captured_image is None:
-                cfg = get_layout_config(self._editing_layout_name or '')
+                cfg = get_layout_config(self._editing_layout_name or '', config_store=self._config_store)
                 if cfg and cfg[0] == window_title and isinstance(cfg[1], dict):
                     normalized = dict(cfg[1])
             images = [image]
         self._set_reference_images(images, window_title, normalized)
         # 已有布局的同一目标立即追加记住新截图；新名称在成功保存布局后建立关联。
-        cfg = get_layout_config(self._editing_layout_name or '')
+        cfg = get_layout_config(self._editing_layout_name or '', config_store=self._config_store)
         if self._editing_layout_name and cfg and cfg[0] == window_title:
             self._persist_appended_reference(self._editing_layout_name, image)
         self._sync_region_labels()
@@ -531,13 +536,13 @@ class LayoutEditorDialog(QDialog):
             self._reference_index = min(self._reference_index, len(self._reference_images) - 1)
         else:
             self._reference_index = -1
-        cfg = get_layout_config(self._editing_layout_name or '')
+        cfg = get_layout_config(self._editing_layout_name or '', config_store=self._config_store)
         if self._editing_layout_name and cfg and cfg[0] == self._captured_window_title:
             if self._reference_images:
                 self._persist_reference_images(self._editing_layout_name)
             else:
                 try:
-                    delete_reference_images(self._editing_layout_name)
+                    delete_reference_images(self._editing_layout_name, config_store=self._config_store)
                     self._reference_warning = ''
                 except (OSError, ValueError) as exc:
                     self._reference_warning = f'参考图缓存删除失败：{exc}'
@@ -553,7 +558,9 @@ class LayoutEditorDialog(QDialog):
         if not self._captured_window_title:
             return
         try:
-            append_reference_image(layout_name, self._captured_window_title, image)
+            append_reference_image(
+                layout_name, self._captured_window_title, image, config_store=self._config_store,
+            )
             self._reference_warning = ''
         except (OSError, ValueError) as exc:
             self._reference_warning = f'参考图缓存失败，下次可能需要重新截图：{exc}'
@@ -567,7 +574,9 @@ class LayoutEditorDialog(QDialog):
         if not self._reference_images or not self._captured_window_title:
             return
         try:
-            save_reference_images(layout_name, self._captured_window_title, self._reference_images)
+            save_reference_images(
+                layout_name, self._captured_window_title, self._reference_images, config_store=self._config_store,
+            )
             self._reference_warning = ''
         except (OSError, ValueError) as exc:
             self._reference_warning = f'参考图缓存失败，下次可能需要重新截图：{exc}'
@@ -686,7 +695,7 @@ class LayoutEditorDialog(QDialog):
         if error or normalized is None:
             QMessageBox.warning(self, '无法保存', error or '布局无效')
             return
-        existing = settings.WINDOW_LAYOUTS.get(layout_name)
+        existing = self._config_store.current.window_layouts.get(layout_name)
         if existing is not None and existing.get('mode', 'manual') == 'auto':
             QMessageBox.warning(self, '名称已使用', '已有同名自动布局，请为手动布局换一个名称。')
             return
@@ -699,7 +708,7 @@ class LayoutEditorDialog(QDialog):
         self._saving = True
         self.btn_save.setEnabled(False)
         try:
-            save_layout(layout_name, window_title, normalized, False)
+            save_layout(layout_name, window_title, normalized, False, config_store=self._config_store)
         except Exception as exc:
             QMessageBox.critical(self, '保存失败', str(exc))
             return

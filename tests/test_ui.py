@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from dataclasses import replace
 from io import BytesIO
 import os
 from pathlib import Path
@@ -33,7 +34,7 @@ from utils.layout_editor.coord import REGION_KEYS
 
 
 class UITests(unittest.TestCase):
-    """使用无窗口 Qt 平台验证主窗口与配置大厅状态变化，不加载真实模型。"""
+    """使用隔离 ConfigStore 与无窗口 Qt 平台验证主窗口和配置大厅交互。"""
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -41,18 +42,17 @@ class UITests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self) -> None:
-        """隔离个人配置并创建真实界面，清理时主动销毁 Qt 对象与子定时器。"""
+        """创建指向临时配置文件的 ConfigStore 与主窗口，零全局配置补丁。"""
         directory = Path(__file__).parent / '.tmp' / uuid4().hex
         directory.mkdir(parents=True)
         self.addCleanup(shutil.rmtree, directory)
-        config_path = directory / 'config.yaml'
-        config_path.write_text('custom_key: retained\n', encoding='utf-8')
-        self.addCleanup(settings.apply_runtime_settings, settings.runtime_snapshot())
-        self.addCleanup(setattr, settings, 'CURRENT_LAYOUT', settings.CURRENT_LAYOUT)
-        self.addCleanup(setattr, settings, 'config', deepcopy(settings.config))
-        self.enterContext(patch.object(settings, 'CONFIG_PATH', str(config_path)))
+        self.config_path = directory / 'config.yaml'
+        self.config_path.write_text('custom_key: retained\n', encoding='utf-8')
+        self.store = settings.create_file_store(
+            str(self.config_path), default_config_path=str(self.config_path),
+        )
         with patch.object(InferenceWorker, "start"):
-            self.window = CardUI()
+            self.window = CardUI(config_store=self.store)
         self.warning = patch("ui.windows.tracker_window.QMessageBox.warning")
         self.warning.start()
         self.addCleanup(self.warning.stop)
@@ -74,7 +74,7 @@ class UITests(unittest.TestCase):
         Returns:
             已绑定到 ``self.window`` 的 ``LauncherWindow`` 实例。
         """
-        launcher = LauncherWindow(self.window)
+        launcher = LauncherWindow(self.window, config_store=self.store)
         self.window.attach_launcher(launcher)
         self.addCleanup(launcher.deleteLater)
         return launcher
@@ -82,23 +82,24 @@ class UITests(unittest.TestCase):
     def test_cpu_bundle_only_offers_cpu_device(self) -> None:
         """CPU 发布版本只展示 CPU，普通源码与 CPU/GPU 版仍保留两个选项。"""
         for cpu_only, expected in ((True, ['CPU']), (False, ['CPU', 'GPU'])):
-            with self.subTest(cpu_only=cpu_only), patch.object(settings, 'CPU_ONLY_BUILD', cpu_only):
-                launcher = LauncherWindow(self.window)
+            with self.subTest(cpu_only=cpu_only):
+                store = settings.create_memory_store(cpu_only_build=cpu_only)
+                launcher = LauncherWindow(self.window, config_store=store)
                 self.assertEqual(launcher.seg_device.labels, expected)
                 launcher.close()
                 launcher.deleteLater()
 
     def test_loading_notice_is_topmost_visible_and_cleared_after_startup(self) -> None:
         """关闭普通布局提示也显示首次较久提示，就绪后恢复正常标题。"""
-        with patch.object(settings, 'SHOW_LAYOUT_STATUS', False):
-            self.window.worker._set_state('starting')
-            self.assertEqual(self.window.title_bar.caption_label.text(), '正在加载模型…')
-            self.assertIn('首次', self.window.title_bar.status_label.text())
-            self.assertIn('转换', self.window.title_bar.status_label.toolTip())
-            self.assertFalse(self.window.findChildren(QStatusBar))
-            self.window.worker._set_state('ready')
-            self.assertNotIn('正在加载模型', self.window.title_bar.caption_label.text())
-            self.assertNotIn('首次', self.window.title_bar.status_label.text())
+        self.store.update_setting('show_layout_status', False)
+        self.window.worker._set_state('starting')
+        self.assertEqual(self.window.title_bar.caption_label.text(), '正在加载模型…')
+        self.assertIn('首次', self.window.title_bar.status_label.text())
+        self.assertIn('转换', self.window.title_bar.status_label.toolTip())
+        self.assertFalse(self.window.findChildren(QStatusBar))
+        self.window.worker._set_state('ready')
+        self.assertNotIn('正在加载模型', self.window.title_bar.caption_label.text())
+        self.assertNotIn('首次', self.window.title_bar.status_label.text())
 
     def test_switch_loading_notice_does_not_release_inflight_detection(self) -> None:
         """模型切换提示只改标题，待完成检测的 busy 不受影响。"""
@@ -117,15 +118,15 @@ class UITests(unittest.TestCase):
     def test_overwritten_current_layout_submits_new_coordinates_even_when_name_is_unchanged(self) -> None:
         """同名当前布局编辑后必须提交完整新配置，不能因名称相同跳过。"""
         name = self.window.layout_name
-        updated = deepcopy(settings.WINDOW_LAYOUTS[name])
+        updated = deepcopy(dict(self.store.current.window_layouts[name]))
         updated['mode'] = 'manual'
         updated['layout'] = {key: [.1, .1, .4, .3] for key in REGION_KEYS}
         updated['layout']['player_hand'] = [.12, .71, .82, .94]
-        with patch.object(settings, 'WINDOW_LAYOUTS', {**settings.WINDOW_LAYOUTS, name: updated}), \
-                patch.object(self.window.worker, 'switch_layout', return_value=93) as switch:
+        self.store.set_layout_in_memory(name, self.store.validate_layout(updated))
+        with patch.object(self.window.worker, 'switch_layout', return_value=93) as switch:
             self.window.worker.state = 'ready'
             self.window.on_layout_changed(name)
-            switch.assert_called_once_with(name, settings.validate_layout(updated))
+            switch.assert_called_once_with(name, self.store.validate_layout(updated))
             self.window.worker.command_completed.emit(93, 'switch_layout', True, '')
         self.assertEqual(self.window.layout_name, name)
 
@@ -204,13 +205,13 @@ class UITests(unittest.TestCase):
             "手动布局 A": {"window_title": "Game A", "layout": {}, "mode": "manual"},
             "自动布局 B": {"window_title": "Game B", "layout": {}, "mode": "auto"},
         }
-        with patch.object(settings, "WINDOW_LAYOUTS", layouts):
-            self.window.layout_name = "手动布局 A"
-            launcher = self.make_launcher()
-            self.assertEqual(launcher.seg_home_inference.labels, ["拼图检测", "原图检测"])
-            self.assertTrue(launcher.seg_home_inference.isEnabled())
-            launcher.refresh_layout_list("自动布局 B")
-            self.assertFalse(launcher.seg_home_inference.isEnabled())
+        self.store.commit_runtime_config(replace(self.store.current, window_layouts=layouts, current_layout="手动布局 A"))
+        self.window.layout_name = "手动布局 A"
+        launcher = self.make_launcher()
+        self.assertEqual(launcher.seg_home_inference.labels, ["拼图检测", "原图检测"])
+        self.assertTrue(launcher.seg_home_inference.isEnabled())
+        launcher.refresh_layout_list("自动布局 B")
+        self.assertFalse(launcher.seg_home_inference.isEnabled())
 
     def test_donation_and_about_pages_render_hidpi_qr_and_guide_link(self) -> None:
         """赞赏页按设备缩放倍率高清渲染二维码，关于页提供版本标签与外链入口。"""
@@ -253,13 +254,12 @@ class UITests(unittest.TestCase):
 
     def test_manual_mode_persists_after_ack_and_failed_change_rolls_back(self) -> None:
         """检测方式等后端成功才落盘，重开显示已保存值，失败恢复旧选择。"""
-        settings.PACKED_INFERENCE = True
+        self.store.apply_runtime_updates({"PACKED_INFERENCE": True, "SHOW_CURRENT_SCREENSHOT": True})
         buffer = BytesIO()
         Image.new('RGB', (960, 608)).save(buffer, format='JPEG')
-        with patch.object(settings, 'SHOW_CURRENT_SCREENSHOT', True):
-            self.window._preview_requested = True
-            self.window._layout_status = '手动2区拼图'
-            self.window.on_screenshot_ready(buffer.getvalue(), {})
+        self.window._preview_requested = True
+        self.window._layout_status = '手动2区拼图'
+        self.window.on_screenshot_ready(buffer.getvalue(), {})
         self.assertIn('拼图', self.window._screenshot_preview.windowTitle())
 
         launcher = self.make_launcher()
@@ -267,13 +267,13 @@ class UITests(unittest.TestCase):
         with patch.object(self.window.worker, 'update_settings', return_value=41) as update:
             launcher.seg_home_inference.button(1).click()
             update.assert_called_once_with({'PACKED_INFERENCE': False})
-            self.assertNotIn('packed_inference', read_config(settings.CONFIG_PATH))
+            self.assertNotIn('packed_inference', read_config(str(self.config_path)))
             self.window.worker.command_completed.emit(41, 'update_settings', True, '')
         self.assertTrue(self.window._screenshot_preview.image_label._source_pixmap.isNull())
         self.assertIn('等待新帧', self.window._screenshot_preview.windowTitle())
-        self.assertFalse(read_config(settings.CONFIG_PATH)['packed_inference'])
+        self.assertFalse(read_config(str(self.config_path))['packed_inference'])
 
-        reopened = LauncherWindow(self.window)
+        reopened = LauncherWindow(self.window, config_store=self.store)
         self.assertEqual(reopened.seg_home_inference.current_index, 1)
         reopened.deleteLater()
 
@@ -281,34 +281,35 @@ class UITests(unittest.TestCase):
             launcher.seg_home_inference.button(0).click()
             self.window.worker.command_completed.emit(42, 'update_settings', False, 'backend error')
         self.assertEqual(launcher.seg_home_inference.current_index, 1)
-        self.assertFalse(read_config(settings.CONFIG_PATH)['packed_inference'])
+        self.assertFalse(read_config(str(self.config_path))['packed_inference'])
 
     def test_pending_topmost_selection_survives_other_setting_ack(self) -> None:
         """非模态配置大厅打开期间修改置顶立即保存，其他刷新保留新值且不强行顶起主窗口。"""
         launcher = self.make_launcher()
         self.window._is_settings_open = True
-        target = not settings.ALWAYS_ON_TOP
+        target = not self.store.current.always_on_top
         launcher.switch_topmost.setChecked(target)
         self.window._refresh_open_settings()
         self.assertEqual(launcher.switch_topmost.isChecked(), target)
-        self.assertEqual(settings.ALWAYS_ON_TOP, target)
+        self.assertEqual(self.store.current.always_on_top, target)
         self.window._is_settings_open = False
 
     def test_start_failure_during_constructor_has_recovery_controls(self) -> None:
         """构造时同步启动失败也能显示恢复按钮。"""
         with patch.object(InferenceWorker, "start", autospec=True, side_effect=lambda worker: worker.fail("startup")):
-            window = CardUI()
+            window = CardUI(config_store=self.store)
         self.addCleanup(self.dispose_window, window)
         self.assertFalse(window.btn_retry.isHidden())
         self.assertIn("startup", window.title_bar.status_label.toolTip())
 
     def test_current_layout_is_not_deleted_before_switch_ack(self) -> None:
         """删除当前布局时，替代布局切换失败必须保留原配置。"""
+        self.store.save_window_layout("备用布局", "Other", {}, set_current=False, mode="auto")
         launcher = self.make_launcher()
         self.window.worker.state = "ready"
         old_name = self.window.layout_name
         with patch.object(self.window.worker, "switch_layout", return_value=17), patch.object(
-            settings, "delete_window_layout",
+            self.store, "delete_window_layout",
         ) as delete:
             self.assertTrue(self.window.on_layout_delete_clicked(launcher, old_name))
             delete.assert_not_called()
@@ -319,7 +320,7 @@ class UITests(unittest.TestCase):
     def test_editor_does_not_report_success_after_save_failure(self) -> None:
         """底层保存失败时编辑器保持打开且没有成功消息。"""
         with patch("ui.dialogs.layout_editor_dialog.list_visible_window_titles", return_value=["Game"]):
-            dialog = LayoutEditorDialog(self.window, initial_layout_name="new")
+            dialog = LayoutEditorDialog(self.window, initial_layout_name="new", config_store=self.store)
         with patch.object(
             dialog, "_build_normalized_layout", return_value=({}, None),
         ), patch("ui.dialogs.layout_editor_dialog.get_layout_config", return_value=None), patch(
@@ -340,7 +341,7 @@ class UITests(unittest.TestCase):
         with patch("ui.windows.tracker_window.list_visible_window_titles", return_value=["Game"]), patch(
             "ui.windows.tracker_window.AutoLayoutDialog",
         ) as editor, patch.object(self.window.worker, "switch_layout", return_value=51) as switch, patch.object(
-            settings, "save_window_layout",
+            self.store, "save_window_layout",
         ) as save:
             editor.return_value.DialogCode.Accepted = 1
             editor.return_value.layout_name = '我的自动布局'
@@ -360,7 +361,7 @@ class UITests(unittest.TestCase):
         with patch("ui.windows.tracker_window.list_visible_window_titles", return_value=["Game"]), patch(
             "ui.windows.tracker_window.AutoLayoutDialog",
         ) as editor, patch.object(self.window.worker, "switch_layout") as switch, patch.object(
-            settings, "save_window_layout",
+            self.store, "save_window_layout",
         ) as save:
             editor.return_value.DialogCode.Accepted = 1
             callbacks: list[object] = []
@@ -384,9 +385,9 @@ class UITests(unittest.TestCase):
             editor.return_value.finished.connect.side_effect = callbacks.append
             self.window.on_auto_layout_clicked(launcher)
             callbacks[0](1)
-            self.assertNotIn('可复用自动布局', settings.WINDOW_LAYOUTS)
+            self.assertNotIn('可复用自动布局', self.store.current.window_layouts)
             self.window.worker.command_completed.emit(71, 'switch_layout', True, '')
-        saved = read_config(settings.CONFIG_PATH)
+        saved = read_config(str(self.config_path))
         expected = {'window_title': 'Game', 'mode': 'auto', 'layout': {}}
         self.assertEqual(saved['window_layouts']['可复用自动布局'], expected)
         self.assertEqual(saved['current_layout'], '可复用自动布局')
@@ -405,7 +406,7 @@ class UITests(unittest.TestCase):
         with patch('ui.windows.tracker_window.list_visible_window_titles', return_value=['Game']), \
                 patch('ui.windows.tracker_window.AutoLayoutDialog') as editor, \
                 patch.object(self.window.worker, 'switch_layout', return_value=73), \
-                patch.object(settings, 'save_window_layout') as save:
+                patch.object(self.store, 'save_window_layout') as save:
             editor.return_value.DialogCode.Accepted = 1
             editor.return_value.layout_name = '未成功的自动布局'
             editor.return_value.window_title = 'Game'
@@ -429,29 +430,29 @@ class UITests(unittest.TestCase):
 
     def test_opening_trigger_setting_syncs_mirror_controls_and_rolls_back_on_failure(self) -> None:
         """首页与常规页开局触发镜像同步，等后端确认才落盘、失败回滚。"""
-        with patch.object(settings, 'OPENING_TRIGGER', 'bottom_only'):
-            launcher = self.make_launcher()
-            self.assertEqual(launcher.seg_arrangement.labels, ['上下排列', '左右排列'])
-            self.assertEqual(launcher.seg_home_trigger.labels, ['仅底牌', '仅手牌'])
-            self.assertEqual(launcher.seg_home_trigger.current_index, 0)
-            self.assertEqual(launcher.seg_general_trigger.current_index, 0)
+        self.store.apply_runtime_updates({'OPENING_TRIGGER': 'bottom_only'})
+        launcher = self.make_launcher()
+        self.assertEqual(launcher.seg_arrangement.labels, ['上下排列', '左右排列'])
+        self.assertEqual(launcher.seg_home_trigger.labels, ['仅底牌', '仅手牌'])
+        self.assertEqual(launcher.seg_home_trigger.current_index, 0)
+        self.assertEqual(launcher.seg_general_trigger.current_index, 0)
 
-            self.window.worker.state = 'ready'
-            with patch.object(self.window.worker, 'update_settings', return_value=77) as update_call:
-                launcher.seg_home_trigger.button(1).click()
-                update_call.assert_called_once_with({'OPENING_TRIGGER': 'hand_only'})
-                self.assertEqual(launcher.seg_general_trigger.current_index, 1)
-            self.assertEqual(settings.OPENING_TRIGGER, 'bottom_only')
-            self.window.worker.command_completed.emit(77, 'update_settings', True, '')
-            self.assertEqual(settings.OPENING_TRIGGER, 'hand_only')
-
-            with patch.object(self.window.worker, 'update_settings', return_value=78):
-                launcher.seg_general_trigger.button(0).click()
-                self.assertEqual(launcher.seg_home_trigger.current_index, 0)
-            self.window.worker.command_completed.emit(78, 'update_settings', False, 'rejected')
-            self.assertEqual(settings.OPENING_TRIGGER, 'hand_only')
-            self.assertEqual(launcher.seg_home_trigger.current_index, 1)
+        self.window.worker.state = 'ready'
+        with patch.object(self.window.worker, 'update_settings', return_value=77) as update_call:
+            launcher.seg_home_trigger.button(1).click()
+            update_call.assert_called_once_with({'OPENING_TRIGGER': 'hand_only'})
             self.assertEqual(launcher.seg_general_trigger.current_index, 1)
+        self.assertEqual(self.store.current.opening_trigger, 'bottom_only')
+        self.window.worker.command_completed.emit(77, 'update_settings', True, '')
+        self.assertEqual(self.store.current.opening_trigger, 'hand_only')
+
+        with patch.object(self.window.worker, 'update_settings', return_value=78):
+            launcher.seg_general_trigger.button(0).click()
+            self.assertEqual(launcher.seg_home_trigger.current_index, 0)
+        self.window.worker.command_completed.emit(78, 'update_settings', False, 'rejected')
+        self.assertEqual(self.store.current.opening_trigger, 'hand_only')
+        self.assertEqual(launcher.seg_home_trigger.current_index, 1)
+        self.assertEqual(launcher.seg_general_trigger.current_index, 1)
 
     def test_settings_keeps_detection_running_and_preserves_manual_pause(self) -> None:
         """非模态配置大厅打开期间继续检测，关闭不打断连续帧，手动暂停仍有效。"""
@@ -494,10 +495,10 @@ class UITests(unittest.TestCase):
 
     def test_reset_time_and_confidence_display_handle_integer_and_out_of_range_values(self) -> None:
         """整数结束时长和越界置信度配置都能回显到最近有效下拉项。"""
-        with patch.object(settings, 'RESET_TIME', 3), patch.object(settings, 'YOLO_CONFIDENCE_THRESHOLD', 0.95):
-            launcher = self.make_launcher()
-            self.assertEqual(launcher.combo_reset_time.currentText(), '3.0秒')
-            self.assertEqual(launcher.combo_confidence.currentText(), '0.8')
+        self.store.commit_runtime_config(replace(self.store.current, reset_time=3, yolo_confidence_threshold=0.95))
+        launcher = self.make_launcher()
+        self.assertEqual(launcher.combo_reset_time.currentText(), '3.0秒')
+        self.assertEqual(launcher.combo_confidence.currentText(), '0.8')
 
     def test_qt_message_handler_tolerates_none_stderr_and_release_excludes_onnx_cache(self) -> None:
         """无控制台空标准流下 Qt 日志处理器不崩溃，打包脚本不收录机器导出的 best.onnx。"""
@@ -521,8 +522,8 @@ class UITests(unittest.TestCase):
         self.assertEqual(ref_items, ['5张', '7张', '9张', '10张', '11张', '13张', '15张'])
 
         self.window.on_layout_reference_limit_changed(6)
-        self.assertEqual(settings.LAYOUT_REFERENCE_LIMIT, 15)
-        self.assertEqual(read_config(settings.CONFIG_PATH)['layout_reference_limit'], 15)
+        self.assertEqual(self.store.current.layout_reference_limit, 15)
+        self.assertEqual(read_config(str(self.config_path))['layout_reference_limit'], 15)
 
     def test_worker_finished_dispatches_immediately_when_cycle_exceeds_interval(self) -> None:
         """单轮耗时达到检测间隔时立刻异步派发下一帧；未达到间隔时仍交由定时器按原节奏触发。"""

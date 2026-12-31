@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 from PIL import Image
 
 from config import settings
+from config.app_config import AppConfig
 from core.game_controller import GameController
 from core.games.doudizhu import DoudizhuTracker
 from core.layout.auto_layout import AutoLayoutAnalyzer, CardBox, LayoutObservation, REGIONS, read_yolo_boxes
@@ -39,15 +40,12 @@ class AutoLayoutTests(unittest.TestCase):
     """只使用模拟 YOLO 框，验证自动区域解析及真实 Tracker 扣牌。"""
 
     def setUp(self) -> None:
-        """校准默认牌桌，禁用所有磁盘写入。"""
-        changes = patch.multiple(
-            settings, FRAME_LENGTH=3, DEBUG_MODE=False, PACKED_INFERENCE=False, OPENING_TRIGGER="bottom_only",
-        )
-        changes.start()
-        self.addCleanup(changes.stop)
+        """通过不可变配置对象校准默认牌桌，禁止所有磁盘写入。"""
         self.analyzer = AutoLayoutAnalyzer()
         self.cards = opening()
-        self.tracker = DoudizhuTracker()
+        self.tracker = DoudizhuTracker(
+            config=AppConfig(frame_length=3, debug_mode=False, packed_inference=False, opening_trigger="bottom_only")
+        )
         for _ in range(3):
             observation = self.analyzer.observe(self.cards, (1000, 800), 3)
         self.assertIsNotNone(observation.initial)
@@ -271,12 +269,18 @@ class AutoLayoutTests(unittest.TestCase):
 
     def test_controller_pipeline_initializes_once_and_resets_layout(self) -> None:
         """自动模式经过真实 Controller/Tracker，启动和重置均不依赖手工区域。"""
-        config = settings.validate_layout({"window_title": "Game", "mode": "auto", "layout": {}})
-        with patch.object(settings, "WINDOW_LAYOUTS", {"Auto": config}), patch.object(
+        layout_cfg = settings.validate_layout({"window_title": "Game", "mode": "auto", "layout": {}})
+        store = settings.create_memory_store(
+            AppConfig(
+                frame_length=3, debug_mode=False, packed_inference=False, opening_trigger="bottom_only",
+                current_layout="Auto", window_layouts={"Auto": layout_cfg},
+            )
+        )
+        with patch.object(
             GameController, "_create_inferencer", return_value=Mock(),
         ), patch("core.game_controller.ScreenCapture") as capture:
             capture.return_value.capture_window.return_value = Image.new("RGB", (1000, 800))
-            controller = GameController("Auto")
+            controller = GameController("Auto", config_store=store)
         from core.types import Detection
         from test_packed_pipeline import raw_result
         detections = [Detection(card.name, tuple(value*(1000 if i % 2 == 0 else 800)
@@ -301,14 +305,18 @@ class AutoLayoutTests(unittest.TestCase):
 
     def test_uncalibrated_round_end_clears_learned_bottom_region(self) -> None:
         """手牌尚未完成定位即结束本局时，已锁定的底牌高度必须在局间重置。"""
-        config = settings.validate_layout({"window_title": "Game", "mode": "auto", "layout": {}})
-        with patch.object(settings, "WINDOW_LAYOUTS", {"Auto": config}), patch.multiple(
-            settings, FRAME_LENGTH=3, RESET_TIME=0.01,
-        ), patch.object(
+        layout_cfg = settings.validate_layout({"window_title": "Game", "mode": "auto", "layout": {}})
+        store = settings.create_memory_store(
+            AppConfig(
+                frame_length=3, reset_time=0.01, debug_mode=False, packed_inference=False, opening_trigger="bottom_only",
+                current_layout="Auto", window_layouts={"Auto": layout_cfg},
+            )
+        )
+        with patch.object(
             GameController, "_create_inferencer", return_value=Mock(),
         ), patch("core.game_controller.ScreenCapture") as capture:
             capture.return_value.capture_window.return_value = Image.new("RGB", (1000, 800))
-            controller = GameController("Auto")
+            controller = GameController("Auto", config_store=store)
             from core.types import Detection
             from test_packed_pipeline import raw_result
             bottom_only = [Detection("A", (430., 80., 465., 108.))]

@@ -14,6 +14,7 @@ from PIL import Image
 from PIL.PngImagePlugin import PngInfo
 
 from config import settings
+from config.app_config import ConfigStore
 
 
 def _validate_identity(layout_name: str, window_title: str) -> None:
@@ -50,11 +51,12 @@ def _validate_layout_name(layout_name: str) -> None:
         raise ValueError('布局名称不能为空')
 
 
-def _resolve_limit(max_count: int | None) -> int:
+def _resolve_limit(max_count: int | None, config_store: ConfigStore | None = None) -> int:
     """解析并校验单个布局允许保留的参考图上限。
 
     Args:
-        max_count: 可选上限；None 时读取当前配置 LAYOUT_REFERENCE_LIMIT。
+        max_count: 可选上限；None 时读取配置管家的 ``layout_reference_limit``。
+        config_store: 可选配置管家。
 
     Returns:
         大于等于 1 的整数上限。
@@ -63,7 +65,8 @@ def _resolve_limit(max_count: int | None) -> int:
         TypeError: 上限不是整数。
         ValueError: 上限小于 1。
     """
-    limit = settings.LAYOUT_REFERENCE_LIMIT if max_count is None else max_count
+    store = config_store if config_store is not None else settings.get_store()
+    limit = store.current.layout_reference_limit if max_count is None else max_count
     if type(limit) is not int:
         raise TypeError('参考图保留张数必须是整数')
     if limit < 1:
@@ -71,13 +74,18 @@ def _resolve_limit(max_count: int | None) -> int:
     return limit
 
 
-def _preview_root() -> Path:
+def _preview_root(config_store: ConfigStore | None = None) -> Path:
     """返回本机参考图缓存根目录。
 
+    Args:
+        config_store: 可选配置管家；优先使用其绑定配置文件所在目录。
+
     Returns:
-        位于 CONFIG_PATH 同级的 layout_previews 目录路径。
+        位于配置文件同级的 ``layout_previews`` 目录路径。
     """
-    return Path(settings.CONFIG_PATH).resolve().parent / 'layout_previews'
+    store = config_store if config_store is not None else settings.get_store()
+    base_path = store.config_path or settings.CONFIG_PATH
+    return Path(base_path).resolve().parent / 'layout_previews'
 
 
 def _layout_digest(layout_name: str) -> str:
@@ -92,28 +100,30 @@ def _layout_digest(layout_name: str) -> str:
     return hashlib.sha256(layout_name.encode('utf-8')).hexdigest()
 
 
-def _reference_dir(layout_name: str) -> Path:
+def _reference_dir(layout_name: str, config_store: ConfigStore | None = None) -> Path:
     """返回指定布局的多张参考图目录路径。
 
     Args:
         layout_name: 已经验证的非空布局名称。
+        config_store: 可选配置管家。
 
     Returns:
         该布局专属的参考图目录路径。
     """
-    return _preview_root() / _layout_digest(layout_name)
+    return _preview_root(config_store) / _layout_digest(layout_name)
 
 
-def _legacy_reference_path(layout_name: str) -> Path:
+def _legacy_reference_path(layout_name: str, config_store: ConfigStore | None = None) -> Path:
     """返回旧版本单张参考图的 PNG 路径，用于平滑兼容。
 
     Args:
         layout_name: 已经验证的非空布局名称。
+        config_store: 可选配置管家。
 
     Returns:
         旧版单张 PNG 路径。
     """
-    return _preview_root() / f'{_layout_digest(layout_name)}.png'
+    return _preview_root(config_store) / f'{_layout_digest(layout_name)}.png'
 
 
 def _read_reference_file(path: Path, layout_name: str, window_title: str) -> Image.Image | None:
@@ -245,14 +255,19 @@ def _matches_identity(path: Path, layout_name: str, window_title: str) -> bool:
 
 
 def load_reference_images(
-    layout_name: str, window_title: str, max_count: int | None = None,
+    layout_name: str,
+    window_title: str,
+    max_count: int | None = None,
+    *,
+    config_store: ConfigStore | None = None,
 ) -> list[Image.Image]:
     """按拍摄先后顺序读取指定布局及窗口的全部可用参考图（兼容旧版单张缓存）。
 
     Args:
         layout_name: 布局名称。
         window_title: 布局当前保存的窗口标题。
-        max_count: 最多返回的最新张数；None 时使用配置 LAYOUT_REFERENCE_LIMIT。
+        max_count: 最多返回的最新张数；None 时使用配置管家的 ``layout_reference_limit``。
+        config_store: 可选配置管家。
 
     Returns:
         按从早到晚排序的独立 RGB 图像列表；无匹配缓存时返回空列表。
@@ -263,8 +278,8 @@ def load_reference_images(
         OSError: 缓存图像损坏或无法读取。
     """
     _validate_identity(layout_name, window_title)
-    limit = _resolve_limit(max_count)
-    directory = _reference_dir(layout_name)
+    limit = _resolve_limit(max_count, config_store)
+    directory = _reference_dir(layout_name, config_store)
     files = _list_sorted_pngs(directory)
     images: list[Image.Image] = []
     if files:
@@ -274,7 +289,7 @@ def load_reference_images(
                 images.append(loaded)
         return images[-limit:]
 
-    legacy = _legacy_reference_path(layout_name)
+    legacy = _legacy_reference_path(layout_name, config_store)
     if legacy.is_file():
         loaded = _read_reference_file(legacy, layout_name, window_title)
         if loaded is not None:
@@ -282,12 +297,18 @@ def load_reference_images(
     return []
 
 
-def load_reference_image(layout_name: str, window_title: str) -> Image.Image | None:
+def load_reference_image(
+    layout_name: str,
+    window_title: str,
+    *,
+    config_store: ConfigStore | None = None,
+) -> Image.Image | None:
     """读取对应布局及窗口的最新一张原始参考图，兼容既有单图调用方。
 
     Args:
         layout_name: 布局名称。
         window_title: 布局当前保存的窗口标题。
+        config_store: 可选配置管家。
 
     Returns:
         最新的独立 RGB 图像；没有缓存或目标标题不匹配时为 None。
@@ -297,12 +318,17 @@ def load_reference_image(layout_name: str, window_title: str) -> Image.Image | N
         ValueError: 身份为空或缓存元数据损坏。
         OSError: 缓存图像损坏或无法读取。
     """
-    images = load_reference_images(layout_name, window_title)
+    images = load_reference_images(layout_name, window_title, config_store=config_store)
     return images[-1] if images else None
 
 
 def append_reference_image(
-    layout_name: str, window_title: str, image: Image.Image, max_count: int | None = None,
+    layout_name: str,
+    window_title: str,
+    image: Image.Image,
+    max_count: int | None = None,
+    *,
+    config_store: ConfigStore | None = None,
 ) -> None:
     """向指定布局追加一张参考图，超过上限时删除最早的一张；换窗口时清理旧窗口图片。
 
@@ -310,7 +336,8 @@ def append_reference_image(
         layout_name: 布局名称。
         window_title: 实际截图目标标题。
         image: 原始参考截图，不包含编辑器叠加的五区边框。
-        max_count: 最多保留张数；None 时使用配置 LAYOUT_REFERENCE_LIMIT。
+        max_count: 最多保留张数；None 时使用配置管家的 ``layout_reference_limit``。
+        config_store: 可选配置管家。
 
     Raises:
         TypeError: 参数类型错误。
@@ -318,9 +345,9 @@ def append_reference_image(
         OSError: 写入失败；已有有效缓存保持不变。
     """
     _validate_identity(layout_name, window_title)
-    limit = _resolve_limit(max_count)
-    directory = _reference_dir(layout_name)
-    legacy = _legacy_reference_path(layout_name)
+    limit = _resolve_limit(max_count, config_store)
+    directory = _reference_dir(layout_name, config_store)
+    legacy = _legacy_reference_path(layout_name, config_store)
 
     existing_files = _list_sorted_pngs(directory)
     migrated_legacy: Image.Image | None = None
@@ -370,7 +397,12 @@ def append_reference_image(
 
 
 def save_reference_images(
-    layout_name: str, window_title: str, images: Sequence[Image.Image], max_count: int | None = None,
+    layout_name: str,
+    window_title: str,
+    images: Sequence[Image.Image],
+    max_count: int | None = None,
+    *,
+    config_store: ConfigStore | None = None,
 ) -> None:
     """用给定参考图序列原子更新一个布局的本机缓存，最多保留最新上限张数。
 
@@ -378,7 +410,8 @@ def save_reference_images(
         layout_name: 布局名称。
         window_title: 目标窗口标题。
         images: 按从早到晚排序的原始截图序列。
-        max_count: 最多保留张数；None 时使用配置 LAYOUT_REFERENCE_LIMIT。
+        max_count: 最多保留张数；None 时使用配置管家的 ``layout_reference_limit``。
+        config_store: 可选配置管家。
 
     Raises:
         TypeError: 参数类型错误。
@@ -386,12 +419,12 @@ def save_reference_images(
         OSError: 写入失败；已有缓存文件保持不变。
     """
     _validate_identity(layout_name, window_title)
-    limit = _resolve_limit(max_count)
+    limit = _resolve_limit(max_count, config_store)
     if not images:
         raise ValueError('参考截图列表不能为空')
     selected = list(images)[-limit:]
-    directory = _reference_dir(layout_name)
-    legacy = _legacy_reference_path(layout_name)
+    directory = _reference_dir(layout_name, config_store)
+    legacy = _legacy_reference_path(layout_name, config_store)
     existing_files = _list_sorted_pngs(directory)
     next_seq = _next_sequence_number(existing_files)
 
@@ -421,34 +454,42 @@ def save_reference_images(
             pass
 
 
-def save_reference_image(layout_name: str, window_title: str, image: Image.Image) -> None:
+def save_reference_image(
+    layout_name: str,
+    window_title: str,
+    image: Image.Image,
+    *,
+    config_store: ConfigStore | None = None,
+) -> None:
     """保存单张参考图的兼容入口，按当前配置上限追加并自动淘汰最早旧图。
 
     Args:
         layout_name: 布局名称。
         window_title: 实际截图目标标题。
         image: 原始参考截图，不包含编辑器叠加的五区边框。
+        config_store: 可选配置管家。
 
     Raises:
         TypeError: 身份参数或图片类型错误。
         ValueError: 身份为空或图片尺寸无效。
         OSError: 创建目录、编码或替换文件失败；已有文件保持不变。
     """
-    append_reference_image(layout_name, window_title, image)
+    append_reference_image(layout_name, window_title, image, config_store=config_store)
 
 
-def prune_all_reference_images(max_count: int) -> None:
+def prune_all_reference_images(max_count: int, *, config_store: ConfigStore | None = None) -> None:
     """按新的张数上限裁剪本机所有布局的参考图目录，仅删除最早的超额文件。
 
     Args:
         max_count: 新的单布局最多保留张数。
+        config_store: 可选配置管家。
 
     Raises:
         TypeError: max_count 不是整数。
         ValueError: max_count 小于 1。
     """
-    limit = _resolve_limit(max_count)
-    root = _preview_root()
+    limit = _resolve_limit(max_count, config_store)
+    root = _preview_root(config_store)
     if not root.is_dir():
         return
     for entry in root.iterdir():
@@ -462,21 +503,22 @@ def prune_all_reference_images(max_count: int) -> None:
                 pass
 
 
-def delete_reference_images(layout_name: str) -> None:
+def delete_reference_images(layout_name: str, *, config_store: ConfigStore | None = None) -> None:
     """删除指定布局关联的全部本机参考图缓存。
 
     Args:
         layout_name: 已删除的布局名称。
+        config_store: 可选配置管家。
 
     Raises:
         TypeError: 名称不是字符串。
         ValueError: 名称为空。
     """
     _validate_layout_name(layout_name)
-    directory = _reference_dir(layout_name)
+    directory = _reference_dir(layout_name, config_store)
     if directory.is_dir():
         shutil.rmtree(directory, ignore_errors=True)
-    legacy = _legacy_reference_path(layout_name)
+    legacy = _legacy_reference_path(layout_name, config_store)
     if legacy.is_file():
         try:
             legacy.unlink(missing_ok=True)

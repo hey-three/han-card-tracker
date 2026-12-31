@@ -1,27 +1,37 @@
-"""验证子进程组件切换的完整参数和失败回退。"""
+# -*- coding: utf-8 -*-
+"""验证子进程组件切换的完整参数、依赖注入配置快照与失败回退。"""
+
+from __future__ import annotations
 
 from copy import deepcopy
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
+from PIL import Image
+
 from config import settings
+from config.app_config import AppConfig
+from core.diagnostics import DiagnosticLimits, DiagnosticRecorder
 from core.game_controller import GameController
+from core.games.doudizhu import DoudizhuTracker
+from core.layout.auto_layout import AutoLayoutAnalyzer
+from core.layout.layout_analyzer import LayoutAnalyzer
 from core.packing.packed_pipeline import PackedPipeline
 
 
 class ControllerTests(unittest.TestCase):
-    """不加载实际模型，直接验证组件替换边界。"""
+    """使用纯内存 ConfigStore，不加载实际模型，直接验证组件替换边界。"""
 
     def setUp(self) -> None:
-        """准备旧组件和独立运行配置。"""
-        snapshot = settings.runtime_snapshot()
-        self.addCleanup(settings.apply_runtime_settings, snapshot)
-        self.addCleanup(setattr, settings, "CURRENT_LAYOUT", settings.CURRENT_LAYOUT)
-        settings.OPENING_TRIGGER = "bottom_only"
+        """准备隔离内存配置管家与旧组件。"""
+        self.store = settings.create_memory_store(AppConfig(opening_trigger="bottom_only"))
         self.controller = GameController.__new__(GameController)
+        self.controller._config_store = self.store
         self.controller.game_name = "doudizhu"
         self.controller.layout_name = "old"
-        self.controller.layout_config = deepcopy(next(iter(settings.WINDOW_LAYOUTS.values())))
+        self.controller.layout_config = deepcopy(next(iter(self.store.current.window_layouts.values())))
         self.controller.tracker = Mock()
         self.controller.screen_capture = Mock()
         self.controller.layout_analyzer = Mock()
@@ -33,18 +43,16 @@ class ControllerTests(unittest.TestCase):
         recorder = Mock()
         self.controller.diagnostics = recorder
         for diagnostics in (False, True):
-            settings.FULL_DIAGNOSTICS = diagnostics
+            self.store.apply_runtime_updates({"FULL_DIAGNOSTICS": diagnostics})
             for preview in (True, False):
                 self.controller.update_settings({'SHOW_CURRENT_SCREENSHOT': preview})
-                self.assertEqual(settings.FULL_DIAGNOSTICS, diagnostics)
-                self.assertEqual(settings.SHOW_CURRENT_SCREENSHOT, preview)
+                self.assertEqual(self.controller.config.full_diagnostics, diagnostics)
+                self.assertEqual(self.controller.config.show_current_screenshot, preview)
         recorder.set_enabled.assert_not_called()
 
     def test_model_shape_is_forwarded_to_manual_packing(self) -> None:
-        """控制器使用所选模型的实际像素画布，而不是继续硬编码 768×480。"""
-        from PIL import Image
-        settings.PACKED_INFERENCE = True
-        settings.SHOW_CURRENT_SCREENSHOT = False
+        """控制器使用所选模型的实际像素画布，而不是硬编码 768×480。"""
+        self.store.apply_runtime_updates({"PACKED_INFERENCE": True, "SHOW_CURRENT_SCREENSHOT": False})
         self.controller.tracker.state = settings.WAIT_BEGIN
         self.controller.screen_capture.capture_window.return_value = Image.new('RGB', (1200, 800))
         self.controller.tracker.get_cards_number.return_value = ({}, {}, 0.)
@@ -60,28 +68,27 @@ class ControllerTests(unittest.TestCase):
             self.controller._detect_frame()
             self.assertEqual(self.controller.packed_pipeline.detect.call_args.kwargs['canvas_size'], size)
             self.assertEqual(len(self.controller.packed_pipeline.detect.call_args.args[2]), 2)
-        with patch.object(settings, 'OPENING_TRIGGER', 'hand_only'):
-            self.controller.tracker.state = settings.WAIT_BEGIN
-            self.controller._detect_frame()
-            self.assertEqual(len(self.controller.packed_pipeline.detect.call_args.args[2]), 1)
-            self.controller.tracker.state = settings.STARTED_RECORD_CARD
-            self.controller._detect_frame()
-            self.assertEqual(len(self.controller.packed_pipeline.detect.call_args.args[2]), 4)
+        self.store.apply_runtime_updates({"OPENING_TRIGGER": "hand_only"})
+        self.controller.tracker.state = settings.WAIT_BEGIN
+        self.controller._detect_frame()
+        self.assertEqual(len(self.controller.packed_pipeline.detect.call_args.args[2]), 1)
+        self.controller.tracker.state = settings.STARTED_RECORD_CARD
+        self.controller._detect_frame()
+        self.assertEqual(len(self.controller.packed_pipeline.detect.call_args.args[2]), 4)
 
     def test_failed_enable_rolls_back_quota_and_settings_together(self) -> None:
-        """同批修改额度后启动线程失败，后端内存也须恢复旧额度。"""
-        from core.diagnostics import DiagnosticLimits
+        """同批修改额度后启动线程失败，不可变配置不被提交且恢复旧额度。"""
         recorder = Mock()
         recorder.limits = DiagnosticLimits()
         recorder.set_enabled.side_effect = RuntimeError('writer failed')
         self.controller.diagnostics = recorder
-        with patch.multiple(settings, FULL_DIAGNOSTICS=False, DIAGNOSTIC_DISK_GIB=1.):
-            with self.assertRaisesRegex(RuntimeError, 'writer failed'):
-                self.controller.update_settings({'FULL_DIAGNOSTICS': True, 'DIAGNOSTIC_DISK_GIB': 5.})
-            self.assertEqual(settings.DIAGNOSTIC_DISK_GIB, 1.)
-            self.assertFalse(settings.FULL_DIAGNOSTICS)
-            self.assertEqual(recorder.set_disk_limit.call_args_list[0].args, (5*1024**3,))
-            self.assertEqual(recorder.set_disk_limit.call_args_list[-1].args, (1024**3,))
+        self.store.apply_runtime_updates({"FULL_DIAGNOSTICS": False, "DIAGNOSTIC_DISK_GIB": 1.0})
+        with self.assertRaisesRegex(RuntimeError, 'writer failed'):
+            self.controller.update_settings({'FULL_DIAGNOSTICS': True, 'DIAGNOSTIC_DISK_GIB': 5.})
+        self.assertEqual(self.controller.config.diagnostic_disk_gib, 1.0)
+        self.assertFalse(self.controller.config.full_diagnostics)
+        self.assertEqual(recorder.set_disk_limit.call_args_list[0].args, (5 * 1024**3,))
+        self.assertEqual(recorder.set_disk_limit.call_args_list[-1].args, (1024**3,))
 
     def test_new_layout_does_not_depend_on_child_snapshot(self) -> None:
         """子进程从未见过的布局也能立即应用。"""
@@ -115,25 +122,32 @@ class ControllerTests(unittest.TestCase):
 
     def test_model_failure_restores_settings_and_components(self) -> None:
         """新模型加载失败不会改变旧模型配置或 Tracker。"""
-        previous = (settings.YOLO_MODEL_NAME, settings.YOLO_MODEL_PATH,
-                    self.controller.yolo_inferencer, self.controller.tracker)
+        previous = (
+            self.controller.config.yolo_model_name,
+            self.controller.config.yolo_model_path,
+            self.controller.yolo_inferencer,
+            self.controller.tracker,
+        )
         with patch.object(self.controller, "_create_inferencer", side_effect=RuntimeError("bad model")):
             with self.assertRaises(RuntimeError):
                 self.controller.switch_model("bad")
-        self.assertEqual(previous, (settings.YOLO_MODEL_NAME, settings.YOLO_MODEL_PATH,
-                                    self.controller.yolo_inferencer, self.controller.tracker))
+        self.assertEqual(previous, (
+            self.controller.config.yolo_model_name,
+            self.controller.config.yolo_model_path,
+            self.controller.yolo_inferencer,
+            self.controller.tracker,
+        ))
 
     def test_device_failure_restores_previous_device(self) -> None:
-        """设备加载失败时恢复运行配置。"""
-        previous = settings.DEVICE_CHOICE
+        """设备加载失败时保留旧运行配置。"""
+        previous = self.controller.config.device_choice
         with patch.object(self.controller, "_create_inferencer", side_effect=RuntimeError("device")):
             with self.assertRaises(RuntimeError):
                 self.controller.switch_device("cpu")
-        self.assertEqual(settings.DEVICE_CHOICE, previous)
+        self.assertEqual(self.controller.config.device_choice, previous)
 
     def test_device_switch_resets_tracker_and_auto_layout(self) -> None:
         """切换推理设备成功后须与模型切换一致重置牌局与自动布局。"""
-        from core.layout.auto_layout import AutoLayoutAnalyzer
         old_tracker = self.controller.tracker
         analyzer = AutoLayoutAnalyzer()
         analyzer.ready = True
@@ -147,16 +161,12 @@ class ControllerTests(unittest.TestCase):
 
     def test_degenerate_detection_box_does_not_abort_full_frame(self) -> None:
         """模型混入退化框或微越界置信度时应跳过无效框而非抛异常中断整帧。"""
-        from PIL import Image
-        from core.games.doudizhu import DoudizhuTracker
-        settings.PACKED_INFERENCE = False
-        settings.SHOW_CURRENT_SCREENSHOT = False
-        self.controller.tracker = DoudizhuTracker()
+        self.store.apply_runtime_updates({"PACKED_INFERENCE": False, "SHOW_CURRENT_SCREENSHOT": False})
+        self.controller.tracker = DoudizhuTracker(config=self.controller.config)
         self.controller.layout_config = {'window_title': 'test', 'mode': 'manual', 'layout': {
             'landlord_cards': [.35, .02, .65, .20], 'player_hand': [.05, .7, .95, .95],
             'player_played': [.3, .4, .7, .6], 'opponent_left': [.05, .2, .3, .4],
             'opponent_right': [.7, .2, .95, .4]}}
-        from core.layout.layout_analyzer import LayoutAnalyzer
         self.controller.layout_analyzer = LayoutAnalyzer(self.controller.layout_config)
         self.controller.screen_capture.capture_window.return_value = Image.new('RGB', (1000, 800))
         raw = Mock()
@@ -175,26 +185,22 @@ class ControllerTests(unittest.TestCase):
 
     def test_enabling_diagnostics_between_rounds_starts_at_waiting_round_zero(self) -> None:
         """诊断关闭期间打完旧局回到等待状态后，开启新会话不能沿用旧局号。"""
-        from pathlib import Path
-        import tempfile
-        from core.diagnostics import DiagnosticRecorder
-        from core.games.doudizhu import DoudizhuTracker
         Path('tests/.tmp').mkdir(exist_ok=True)
         temp = tempfile.TemporaryDirectory(dir='tests/.tmp')
         self.addCleanup(temp.cleanup)
         recorder = DiagnosticRecorder(Path(temp.name))
         self.addCleanup(recorder.close)
-        self.controller.tracker = DoudizhuTracker()
-        with patch.multiple(settings, FULL_DIAGNOSTICS=False):
-            self.controller.attach_diagnostics(recorder)
-            self.controller.tracker.state = settings.STARTED_RECORD_CARD
-            self.controller._sync_diagnostic_round(settings.WAIT_BEGIN)
-            self.assertEqual(self.controller._diagnostic_round, 0)
-            self.controller._diagnostic_round = 2
-            self.controller.tracker.state = settings.WAIT_BEGIN
-            self.controller.update_settings({'FULL_DIAGNOSTICS': True})
-            self.assertEqual(self.controller._diagnostic_round, 0)
-            recorder.stop(1)
+        self.store.apply_runtime_updates({"FULL_DIAGNOSTICS": False})
+        self.controller.tracker = DoudizhuTracker(config=self.controller.config)
+        self.controller.attach_diagnostics(recorder)
+        self.controller.tracker.state = settings.STARTED_RECORD_CARD
+        self.controller._sync_diagnostic_round(settings.WAIT_BEGIN)
+        self.assertEqual(self.controller._diagnostic_round, 0)
+        self.controller._diagnostic_round = 2
+        self.controller.tracker.state = settings.WAIT_BEGIN
+        self.controller.update_settings({'FULL_DIAGNOSTICS': True})
+        self.assertEqual(self.controller._diagnostic_round, 0)
+        recorder.stop(1)
 
     def test_legacy_packing_update_clears_geometry_without_resetting_round(self) -> None:
         """兼容旧命令只使已有规划失效，不清除牌局或改变布局路线。"""

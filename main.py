@@ -55,10 +55,11 @@ def main() -> None:
     # 读取并应用 QSS（如果存在）
     load_qss(app, QSS_PATH)
 
-    w = CardUI(auto_start_detect=False)
-    launcher = LauncherWindow(w)
+    store = settings.get_store()
+    w = CardUI(auto_start_detect=False, config_store=store)
+    launcher = LauncherWindow(w, config_store=store)
     w.attach_launcher(launcher)
-    if settings.should_skip_launcher():
+    if store.should_skip_launcher():
         w.enter_tracking_mode()
     else:
         launcher.show()

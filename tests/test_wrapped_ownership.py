@@ -4,9 +4,8 @@ from collections import Counter
 import json
 from pathlib import Path
 import unittest
-from unittest.mock import patch
 
-from config import settings
+from config.app_config import AppConfig
 from core.layout.auto_layout import AutoLayoutAnalyzer, CardBox, LayoutObservation, group_rows
 from core.games.doudizhu import DoudizhuTracker
 
@@ -16,7 +15,6 @@ class WrappedOwnershipTests(unittest.TestCase):
 
     def setUp(self) -> None:
         """读取真实检测框，以补全的模拟开局建立同一牌桌参照。"""
-        self.enterContext(patch.multiple(settings, FRAME_LENGTH=3, DEBUG_MODE=False))
         data = json.loads((Path(__file__).parent / "fixtures/right_wrapped_play.json").read_text(encoding="utf-8"))
         self.size = tuple(data["size"])
         cards = [CardBox(item["name"], tuple(item["bbox"])) for item in data["cards"]]
@@ -25,7 +23,7 @@ class WrappedOwnershipTests(unittest.TestCase):
         # 原图已出过牌，只有十五张手牌；额外两张仅模拟开局，不冒充真实历史。
         self.opening = self.base + [CardBox("K", (.3, .732, .33, .8)), CardBox("ten", (.34, .732, .37, .8))]
         self.analyzer = AutoLayoutAnalyzer()
-        self.tracker = DoudizhuTracker()
+        self.tracker = DoudizhuTracker(config=AppConfig(frame_length=3, debug_mode=False))
         for _ in range(3):
             initial = self.analyzer.observe(self.opening, self.size, 3)
         self.assertIsNotNone(initial.initial)
@@ -120,15 +118,15 @@ class WrappedOwnershipTests(unittest.TestCase):
 
     def test_first_wrapped_play_with_longer_confirmation(self) -> None:
         """调大稳定帧阈值时仍整组归属，确认前不记录、确认后只记录一次。"""
-        with patch.object(settings, "FRAME_LENGTH", 6):
-            for frame in range(8):
-                observation = self.analyzer.observe(self.base + self.plays, self.size, 6)
-                self.tracker.get_cards_number(self.tracker.translate_boxes_to_cards(observation.as_boxes()), 1., set(observation.regions))
-                if frame < 5:
-                    self.assertEqual(self.tracker.show_cards["right"], [])
-            self.assertEqual(len(self.tracker.show_cards["right"]), 1)
-            self.assertEqual(len(self.tracker.show_cards["right"][0]), 10)
-            self.assertEqual(self.tracker.show_cards["self"], [])
+        self.tracker.apply_config(AppConfig(frame_length=6, debug_mode=False))
+        for frame in range(8):
+            observation = self.analyzer.observe(self.base + self.plays, self.size, 6)
+            self.tracker.get_cards_number(self.tracker.translate_boxes_to_cards(observation.as_boxes()), 1., set(observation.regions))
+            if frame < 5:
+                self.assertEqual(self.tracker.show_cards["right"], [])
+        self.assertEqual(len(self.tracker.show_cards["right"]), 1)
+        self.assertEqual(len(self.tracker.show_cards["right"][0]), 10)
+        self.assertEqual(self.tracker.show_cards["self"], [])
 
 
 if __name__ == "__main__":

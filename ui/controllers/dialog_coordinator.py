@@ -13,7 +13,6 @@ from typing import TYPE_CHECKING
 from PySide6.QtWidgets import QMessageBox, QWidget
 import shiboken6
 
-import config.settings as settings
 from utils.layout_editor.service import list_visible_window_titles
 
 if TYPE_CHECKING:
@@ -99,6 +98,7 @@ class DialogCoordinator:
             initial_layout_name=layout_name,
             on_restore_topmost=lambda: self._owner._reapply_topmost_if_enabled(host_window),
             stay_on_top=False,
+            config_store=self._owner.config_store,
         )
         self.active_layout_editor = editor
         if is_widget_alive(host_window):
@@ -162,7 +162,9 @@ class DialogCoordinator:
             if not titles and layout_name is None:
                 QMessageBox.information(host_window, "自动布局", "请先打开游戏窗口，再选择自动布局。")
                 return
-            editor = self._auto_layout_factory(titles, None, initial_layout_name=layout_name)
+            editor = self._auto_layout_factory(
+                titles, None, initial_layout_name=layout_name, config_store=self._owner.config_store,
+            )
             self.active_auto_layout_dialog = editor
             if is_widget_alive(host_window):
                 host_window.hide()
@@ -205,9 +207,10 @@ class DialogCoordinator:
         if not accepted or owner._closing:
             return
         try:
-            config = settings.validate_layout({"window_title": title, "mode": "auto", "layout": {}})
+            store = owner.config_store
+            config = store.validate_layout({"window_title": title, "mode": "auto", "layout": {}})
             owner.settings_controller.apply(
-                save=lambda: settings.save_window_layout(name, title, {}, mode="auto"),
+                save=lambda: store.save_window_layout(name, title, {}, mode="auto"),
                 request=lambda: owner.worker.switch_layout(name, config),
                 after=lambda: owner._apply_layout_selection(name),
             )

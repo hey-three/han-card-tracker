@@ -14,6 +14,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from config.app_config import AppConfig
     from core.games.base_tracker import BaseCardTracker
 
 # 游戏名称 → Tracker 子类的注册表
@@ -23,12 +24,18 @@ TRACKER_REGISTRY: dict[str, str] = {
 }
 
 
-def create_tracker(game_name: str, layout_name: str | None = None) -> BaseCardTracker:
+def create_tracker(
+    game_name: str,
+    layout_name: str | None = None,
+    *,
+    config: AppConfig | None = None,
+) -> BaseCardTracker:
     """根据游戏名称创建对应的 Tracker 实例。
 
     Args:
         game_name: 游戏名称（如 ``"doudizhu"``）。
         layout_name: 布局名称。为 None 时自动使用第一个可用配置。
+        config: 可选的不可变运行时配置快照。
 
     Returns:
         BaseCardTracker: 游戏对应的 Tracker 子类实例。
@@ -44,4 +51,4 @@ def create_tracker(game_name: str, layout_name: str | None = None) -> BaseCardTr
     import importlib
     module = importlib.import_module(module_path)
     cls = getattr(module, class_name)
-    return cls(layout_name=layout_name)
+    return cls(layout_name=layout_name, config=config)

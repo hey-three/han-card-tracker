@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 from PIL import Image
 
 from config import settings
+from config.app_config import AppConfig
 from core.game_controller import GameController
 from core.layout.layout_analyzer import LayoutAnalyzer
 from core.packing.frame_packing import PackingPlan, Tile
@@ -87,14 +88,24 @@ class JokerLetterTests(unittest.TestCase):
         data = json.loads(Path('tests/fixtures/joker_letter_duplicate.json').read_text(encoding='utf-8'))
         image = Image.new('RGB', tuple(data['source_size']))
         for mode, packed in (('manual', False), ('manual', True), ('auto', False)):
-            with self.subTest(mode=mode, packed=packed), patch.multiple(
-                settings, FRAME_LENGTH=3, PACKED_INFERENCE=packed, FULL_DIAGNOSTICS=False,
-                SHOW_CURRENT_SCREENSHOT=False, DEBUG_MODE=False,
-                WINDOW_LAYOUTS={'Recorded': {'mode': mode, 'window_title': 'Fixture',
-                                             'layout': data['layout'] if mode == 'manual' else {}}},
-            ), patch.object(GameController, '_create_inferencer', return_value=Mock()), \
+            store = settings.create_memory_store(AppConfig(
+                frame_length=3,
+                packed_inference=packed,
+                full_diagnostics=False,
+                show_current_screenshot=False,
+                debug_mode=False,
+                opening_trigger='bottom_only',
+                window_layouts={'Recorded': {
+                    'mode': mode,
+                    'window_title': 'Fixture',
+                    'layout': data['layout'] if mode == 'manual' else {},
+                }},
+                current_layout='Recorded',
+            ))
+            with self.subTest(mode=mode, packed=packed), \
+                    patch.object(GameController, '_create_inferencer', return_value=Mock()), \
                     patch('core.game_controller.ScreenCapture'):
-                controller = GameController('Recorded')
+                controller = GameController('Recorded', config_store=store)
                 controller.screen_capture.capture_window.return_value = image
                 controller.yolo_inferencer.restore_result.side_effect = lambda raw, img, cards: raw_result(list(cards))
                 # 使用真实源坐标、布局解析及业务跟踪器，仅替换已完成的模型/拼图边界。

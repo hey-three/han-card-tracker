@@ -9,7 +9,7 @@ from PIL import Image, ImageDraw
 from config.packing_profile import MEASURED_CARD_HEIGHTS, PACKED_INPUT_SIZE, stage_regions
 from core.packing.packed_pipeline import PackedPipeline
 from core.packing.square_packing import make_rect_plan, plan_metrics
-from utils.preview_packing import EXAMPLE_LAYOUTS, font, pixel_regions
+from scripts.tools.preview_packing import EXAMPLE_LAYOUTS, font, pixel_regions
 
 
 def measured_synthetic_source() -> Image.Image:
@@ -52,7 +52,7 @@ def main() -> None:
     Raises:
         ValueError: 输出目录超出项目，或私人图片被要求写入公开文档目录。
     """
-    root = Path(__file__).resolve().parents[1]
+    root = Path(__file__).resolve().parents[2]
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source", type=Path)
     parser.add_argument("--output", type=Path)

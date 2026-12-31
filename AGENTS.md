@@ -19,7 +19,7 @@
 
 当前仅维护Windows斗地主，不合并够级逻辑；设置页不提供游戏选择，推理链固定使用doudizhu；TRACKER_REGISTRY只启用doudizhu，新增YAML不等于新增游戏支持。Android和第三方APK分析是独立工程，不把第三方代码/权重/图片复制进来。
 
-入口main.py建立QApplication、样式、CardUI(auto_start_detect=False)与现代化配置大厅LauncherWindow，必须保留multiprocessing.freeze_support。启动时先在后台预热YOLO模型；仅当skip_launcher/SKIP_LAUNCHER为true且存在非占位有效布局（非“请新建布局”）时直接跳过大厅进入悬浮记牌器，否则先展示配置大厅（左侧导航+右侧卡片流+底部固定“下次跳过”开关与“开始记牌/返回记牌器”主按钮），悬浮条齿轮按钮同步唤起该大厅。UI包按职责分为五层：ui/theme/（tokens.py、styles.py、icons.py、ui.qss）、ui/widgets/（fluent_controls.py、switch_control.py、responsive_image.py、card_board.py、title_bar.py、rect_canvas.py）、ui/windows/（tracker_window.py、launcher_window.py、preview_window.py）、ui/dialogs/（layout_editor_dialog.py、auto_layout_dialog.py）、ui/controllers/（settings_sync.py、dialog_coordinator.py、capture_hide.py、layout_status.py），旧版SettingsDialog与LayoutComboView已退役移除。主链：ui/windows/tracker_window.py（组合 ui/widgets/card_board.py 与 ui/controllers/dialog_coordinator.py） → core/inference_process.py → core/controller_process.py → core/game_controller.py → core/{layout,games,vision,packing,diagnostics}。共享零依赖几何/检测与零图像拷贝还原类型位于core/types.py；配置拆分 config/{options,paths,validation,store,settings}.py；控制器诊断桥接在 core/diagnostics/controller_bridge.py，协议在core/inference_protocol.py。
+入口main.py建立QApplication、样式、CardUI(auto_start_detect=False)与现代化配置大厅LauncherWindow，必须保留multiprocessing.freeze_support。启动时先在后台预热YOLO模型；仅当skip_launcher/SKIP_LAUNCHER为true且存在非占位有效布局（非“请新建布局”）时直接跳过大厅进入悬浮记牌器，否则先展示配置大厅（左侧导航+右侧卡片流+底部固定“下次跳过”开关与“开始记牌/返回记牌器”主按钮），悬浮条齿轮按钮同步唤起该大厅。UI包按职责分为五层：ui/theme/（tokens.py、styles.py、icons.py、ui.qss）、ui/widgets/（fluent_controls.py、switch_control.py、responsive_image.py、card_board.py、title_bar.py、rect_canvas.py）、ui/windows/（tracker_window.py、launcher_window.py、preview_window.py）、ui/dialogs/（layout_editor_dialog.py、auto_layout_dialog.py）、ui/controllers/（settings_sync.py、dialog_coordinator.py、capture_hide.py、layout_status.py），旧版SettingsDialog与LayoutComboView已退役移除。主链：ui/windows/tracker_window.py（组合 ui/widgets/card_board.py 与 ui/controllers/dialog_coordinator.py） → core/inference_process.py → core/controller_process.py → core/game_controller.py → core/{layout,games,vision,packing,diagnostics}。共享零依赖几何/检测与零图像拷贝还原类型位于core/types.py；配置拆分 config/{app_config,options,paths,validation,store,settings}.py（`AppConfig` 不可变配置快照 + `ConfigStore` 唯一写入口依赖注入，移除旧模块级可变全局变量，`config/settings.py` 仅保留静态路径/牌局常量与 Store 工厂）；`utils/` 仅保留运行期代码（`layout_editor/` 与牌名转换），离线拼图预览与单牌尺度测量工具统一收口到 `scripts/tools/`；控制器诊断桥接在 core/diagnostics/controller_bridge.py，协议在core/inference_protocol.py。
 
 ## 4. 进程与协议硬约束
 
@@ -55,7 +55,7 @@
 
 ## 7. 配置、UI与资源
 
-- 仅主进程通过settings.save_*及config/store.py写盘。同目录唯一临时文件+os.replace；成功后更新内存，读取损坏必须报错，不能空配置覆盖。
+- 仅主进程通过 `ConfigStore`（`config/app_config.py`）及 `config/store.py` 写盘。同目录唯一临时文件+os.replace；成功后发布新 `AppConfig` 不可变快照并通知订阅者，读取损坏必须报错，不能空配置覆盖。业务组件与界面层均通过构造函数显式注入 `ConfigStore` 或 `AppConfig`，推理子进程通过 `create_runtime_store(snapshot)` 持有独立内存 Store，禁止通过模块级可变全局变量隐式共享配置。
 - 后端成功回执后保存并刷新；后端失败保留旧组件，保存失败停止检测并提示重启。故障时允许修正持久化参数供新进程使用。
 - SettingsController按请求保存设置字段及待确认值；完整诊断开关回显优先该字段最新在途选择，其他设置刷新、较早回执和重开设置不得用旧持久值覆盖。对应请求失败后回退已确认值。预览仅发送SHOW_CURRENT_SCREENSHOT，完整诊断仅发送FULL_DIAGNOSTICS，二者不相互启停。
 - 设置页所有布尔项使用滑动开关，持久化配置键保持不变；其他有多个取值的设置继续使用下拉框。预览偏好先保存/更新UI，再同步传图。点叉/Esc持久化关闭，退出主程序仅隐藏。实际预览、终端日志和完整诊断三项功能独立，完整诊断为推理运行证据的唯一图片保存入口；手动布局编辑参考图为独立本机缓存。

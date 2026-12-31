@@ -15,6 +15,7 @@ from collections.abc import Mapping, Sequence
 from typing import cast
 from abc import ABC, abstractmethod
 
+from config.app_config import AppConfig
 import config.settings as settings
 from config.settings import HAS_STARTED, STARTED_RECORD_CARD, WAIT_BEGIN
 
@@ -50,12 +51,14 @@ class BaseCardTracker(ABC):
         _last_yolo_ms: 最近一次 YOLO 推理耗时（毫秒）。
     """
 
-    def __init__(self, layout_name: str | None = None) -> None:
+    def __init__(self, layout_name: str | None = None, *, config: AppConfig | None = None) -> None:
         """初始化牌局跟踪器。
 
         Args:
             layout_name: 布局名称。为 None 时自动使用第一个可用配置。
+            config: 可选的不可变运行时配置快照；省略时读取默认配置。
         """
+        self._config: AppConfig = config if config is not None else settings.get_config()
         self.layout_name: str | None = layout_name
         self.state: int = WAIT_BEGIN
         self.remain_cards: dict[str, int] = settings.TOTAL_CARDS.copy()
@@ -75,6 +78,14 @@ class BaseCardTracker(ABC):
         self.has_seen_empty_frame: dict[str, bool] = {
             z["key"]: False for z in settings.PLAYED_ZONES
         }
+
+    def apply_config(self, config: AppConfig) -> None:
+        """替换当前持有的只读配置快照（配置热更新时由控制器推送）。
+
+        Args:
+            config: 最新 ``AppConfig`` 快照。
+        """
+        self._config = config
 
     def translate_boxes_to_cards(
         self, region_boxes: Mapping[str, Sequence[Mapping[str, object]]],
@@ -137,18 +148,19 @@ class BaseCardTracker(ABC):
 
         self.no_target_time = time.time()
 
-        if settings.DEBUG_MODE:
+        if self._config.debug_mode:
             print("------------------------------------------")
             for key, val in frame_data.items():
                 print(f"{key}: {val}")
 
+        frame_limit = max(1, int(self._config.frame_length))
         for key in self.frame_caches:
             if known_regions is not None and key not in known_regions:
                 continue
             cache = self.frame_caches[key]
             cache.append(frame_data.get(key, []))
             # 阈值调小时一次移除全部超额旧帧，而非只移除一帧。
-            del cache[:-settings.FRAME_LENGTH]
+            del cache[:-frame_limit]
         return True
 
     @abstractmethod
@@ -171,7 +183,7 @@ class BaseCardTracker(ABC):
         Returns:
             缓存长度足够且各帧牌点多重集一致时返回True，不修改显示顺序。
         """
-        if len(lst) < settings.FRAME_LENGTH:
+        if len(lst) < max(1, int(self._config.frame_length)):
             return False
 
         signature = Counter(lst[-1])
@@ -342,7 +354,7 @@ class BaseCardTracker(ABC):
         """
         self.run_game(frame_data, yolo_ms, known_regions)
         tme = time.time()
-        if tme - self.no_target_time > settings.RESET_TIME:
+        if tme - self.no_target_time > self._config.reset_time:
             self.reset()
             self.no_target_time = tme
         return self.remain_cards, self.show_cards, self._last_yolo_ms

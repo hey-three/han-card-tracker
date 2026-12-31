@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from copy import deepcopy
+from dataclasses import replace
 from io import BytesIO
 import os
 from pathlib import Path
@@ -22,6 +22,7 @@ from PySide6.QtWidgets import QApplication, QMessageBox, QStatusBar
 from shiboken6 import delete
 
 from config import settings
+from config.app_config import AppConfig
 from config.store import read_config
 from core.inference_process import InferenceWorker
 from ui.dialogs.layout_editor_dialog import LayoutEditorDialog
@@ -34,7 +35,7 @@ from ui.windows.tracker_window import CardUI
 
 
 class WindowBehaviorTests(unittest.TestCase):
-    """使用真实 Qt 控件、独立临时配置和模拟推理回执验证窗口行为。"""
+    """使用隔离 ConfigStore、真实 Qt 控件与模拟推理回执验证窗口行为。"""
 
     @classmethod
     def setUpClass(cls) -> None:
@@ -48,21 +49,22 @@ class WindowBehaviorTests(unittest.TestCase):
             QTest.qWait(50)
 
     def setUp(self) -> None:
-        """隔离配置文件、运行参数和窗口，禁止加载真实模型。"""
+        """创建隔离临时配置与 ConfigStore，零全局配置补丁。"""
         root = Path(__file__).resolve().parent / ".tmp"
         directory = root / uuid4().hex
         directory.mkdir(parents=True)
         self.addCleanup(shutil.rmtree, directory)
         self.config_path = directory / "config.yaml"
-        self.config_path.write_text("custom_key: retained\n", encoding="utf-8")
-        self.addCleanup(settings.apply_runtime_settings, settings.runtime_snapshot())
-        self.addCleanup(setattr, settings, "config", deepcopy(settings.config))
-        self.enterContext(patch.object(settings, "CONFIG_PATH", str(self.config_path)))
-        self.enterContext(patch.object(settings, "SHOW_CURRENT_SCREENSHOT", False))
-        self.enterContext(patch.object(settings, "SHOW_LAYOUT_STATUS", True))
+        self.config_path.write_text(
+            "custom_key: retained\nshow_current_screenshot: false\nshow_layout_status: true\n",
+            encoding="utf-8",
+        )
+        self.store = settings.create_file_store(
+            str(self.config_path), default_config_path=str(self.config_path),
+        )
         self.enterContext(patch.object(InferenceWorker, "start"))
         self.enterContext(patch("ui.windows.tracker_window.QMessageBox.warning"))
-        self.window = CardUI()
+        self.window = CardUI(config_store=self.store)
         self.window.setStyleSheet(Path("ui/theme/ui.qss").read_text(encoding="utf-8"))
         self.window.show()
         self.settle_events()
@@ -70,30 +72,31 @@ class WindowBehaviorTests(unittest.TestCase):
 
     def test_horizontal_startup_matches_switched_height_and_preserves_later_user_resize(self) -> None:
         """启动临时高窗口应收拢到切换后的高度，后续重显不能覆盖用户改高的尺寸。"""
-        with patch.object(settings, 'PANEL_ARRANGEMENT', 'horizontal'):
-            window = CardUI()
-            self.addCleanup(delete, window)
-            self.addCleanup(window.close)
-            window.setStyleSheet(Path('ui/theme/ui.qss').read_text(encoding='utf-8'))
-            window.resize(window.width(), window.height() + 60)
-            window.show()
-            self.settle_events()
-            self.settle_events()
-            startup_height = window.height()
-            with patch.object(settings, 'PANEL_ARRANGEMENT', 'vertical'):
-                window._apply_panel_arrangement()
-                self.settle_events()
-            window._apply_panel_arrangement()
-            self.settle_events()
-            self.assertEqual(startup_height, window.height())
-            self.assertLessEqual(abs(window.card_panel.width() - window.played_panel.width()), 1)
-            window.resize(window.width(), window.height() + 40)
-            self.settle_events()
-            user_size = window.size()
-            window.hide()
-            window.show()
-            self.settle_events()
-            self.assertEqual(window.size(), user_size)
+        h_store = settings.create_memory_store(AppConfig(panel_arrangement='horizontal', show_current_screenshot=False))
+        window = CardUI(config_store=h_store)
+        self.addCleanup(delete, window)
+        self.addCleanup(window.close)
+        window.setStyleSheet(Path('ui/theme/ui.qss').read_text(encoding='utf-8'))
+        window.resize(window.width(), window.height() + 60)
+        window.show()
+        self.settle_events()
+        self.settle_events()
+        startup_height = window.height()
+        h_store.commit_runtime_config(replace(h_store.current, panel_arrangement='vertical'))
+        window._apply_panel_arrangement()
+        self.settle_events()
+        h_store.commit_runtime_config(replace(h_store.current, panel_arrangement='horizontal'))
+        window._apply_panel_arrangement()
+        self.settle_events()
+        self.assertEqual(startup_height, window.height())
+        self.assertLessEqual(abs(window.card_panel.width() - window.played_panel.width()), 1)
+        window.resize(window.width(), window.height() + 40)
+        self.settle_events()
+        user_size = window.size()
+        window.hide()
+        window.show()
+        self.settle_events()
+        self.assertEqual(window.size(), user_size)
 
     def test_layout_card_icons_trigger_edit_and_delete_without_selecting_layout(self) -> None:
         """布局卡片右侧编辑/删除图标独立触发对应信号，不误触发卡片选中切换。"""
@@ -124,7 +127,7 @@ class WindowBehaviorTests(unittest.TestCase):
             自动清理的布局编辑器。
         """
         with patch("ui.dialogs.layout_editor_dialog.list_visible_window_titles", return_value=["Test Game"]):
-            editor = LayoutEditorDialog(self.window)
+            editor = LayoutEditorDialog(self.window, config_store=self.store)
         editor.show()
         self.settle_events()
         self.addCleanup(editor.close)
@@ -132,18 +135,18 @@ class WindowBehaviorTests(unittest.TestCase):
 
     def test_disk_quota_waits_for_backend_ack_and_reopens_with_saved_value(self) -> None:
         """后端拒绝不保存，确认后重新打开配置大厅显示选中的磁盘额度。"""
-        settings.DIAGNOSTIC_DISK_GIB = 1.0
+        self.store.apply_runtime_updates({'DIAGNOSTIC_DISK_GIB': 1.0})
         self.window.worker.state = 'ready'
         with patch.object(self.window.worker, 'update_settings', side_effect=[121, 122]) as update:
             self.window.on_diagnostic_disk_changed(2.25)
             update.assert_called_with({'DIAGNOSTIC_DISK_GIB': 2.25})
-            self.assertEqual(settings.DIAGNOSTIC_DISK_GIB, 1.0)
+            self.assertEqual(self.store.current.diagnostic_disk_gib, 1.0)
             self.window.worker.command_completed.emit(121, 'update_settings', False, 'not available')
             self.assertNotIn('diagnostic_disk_gib', read_config(str(self.config_path)))
             self.window.on_diagnostic_disk_changed(2.25)
             self.window.worker.command_completed.emit(122, 'update_settings', True, '')
         self.assertEqual(read_config(str(self.config_path))['diagnostic_disk_gib'], 2.25)
-        launcher = LauncherWindow(self.window)
+        launcher = LauncherWindow(self.window, config_store=self.store)
         self.addCleanup(launcher.deleteLater)
         self.assertEqual(launcher.spin_diag_disk.value(), 2.25)
         self.assertEqual(launcher.spin_diag_disk.spin.minimum(), 0.1)
@@ -151,7 +154,7 @@ class WindowBehaviorTests(unittest.TestCase):
 
     def test_transient_diagnostic_notices_do_not_toggle_footer_or_resize_window(self) -> None:
         """压力暂缓/恢复交替只更新标题栏，关闭普通提示也不能漏掉暂缓通知。"""
-        settings.SHOW_LAYOUT_STATUS = False
+        self.store.apply_runtime_updates({'SHOW_LAYOUT_STATUS': False})
         self.window.worker.state = 'ready'
         self.window.on_layout_status_changed('自动布局：已定位')
         self.assertIsNone(self.window.findChild(QStatusBar))
@@ -169,13 +172,13 @@ class WindowBehaviorTests(unittest.TestCase):
                 self.assertIsNone(self.window.findChild(QStatusBar))
                 self.assertTrue(self.window.title_bar.status_label.isHidden())
             fit.assert_not_called()
-        settings.SHOW_LAYOUT_STATUS = True
+        self.store.apply_runtime_updates({'SHOW_LAYOUT_STATUS': True})
         self.window.on_layout_status_changed('自动布局：已定位')
         self.assertEqual(self.window.title_bar.status_label.text(), '· 定位完成')
 
     def test_diagnostic_warning_visible_with_layout_status_hidden(self) -> None:
         """诊断写盘失败不因隐藏普通提示而消失，也不强制停止识别。"""
-        settings.SHOW_LAYOUT_STATUS = False
+        self.store.apply_runtime_updates({'SHOW_LAYOUT_STATUS': False})
         self.window.worker.state = 'ready'
         self.window.on_diagnostic_status({'state': 'paused', 'reason': 'disk full', 'at_monotonic_ns': 2})
         self.assertIsNone(self.window.findChild(QStatusBar))
@@ -190,26 +193,26 @@ class WindowBehaviorTests(unittest.TestCase):
 
     def test_full_diagnostic_preference_waits_for_ack_and_reopens(self) -> None:
         """后端失败不落盘；成功后重开配置大厅仍显示已保存偏好。"""
-        settings.FULL_DIAGNOSTICS = False
+        self.store.apply_runtime_updates({'FULL_DIAGNOSTICS': False})
         self.window.worker.state = 'ready'
         with patch.object(self.window.worker, 'update_settings', side_effect=[111, 112]):
             self.window.on_full_diagnostics_changed(1)
-            self.assertFalse(settings.FULL_DIAGNOSTICS)
+            self.assertFalse(self.store.current.full_diagnostics)
             self.window.worker.command_completed.emit(111, 'update_settings', False, 'thread unavailable')
             self.assertNotIn('full_diagnostics', read_config(str(self.config_path)))
             self.window.on_full_diagnostics_changed(1)
             self.window.worker.command_completed.emit(112, 'update_settings', True, '')
         self.assertTrue(read_config(str(self.config_path))['full_diagnostics'])
-        launcher = LauncherWindow(self.window)
+        launcher = LauncherWindow(self.window, config_store=self.store)
         self.addCleanup(launcher.deleteLater)
         self.assertTrue(launcher.switch_diagnostics.isChecked())
         self.assertEqual(launcher.switch_diagnostics.receivers('2value_changed(int)'), 1)
 
     def test_preview_click_does_not_restore_pending_disabled_diagnostics(self) -> None:
         """关闭诊断回执未到时打开预览，整页刷新不能把诊断开关改回开启。"""
-        settings.save_setting('full_diagnostics', True)
+        self.store.update_setting('full_diagnostics', True)
         self.window.worker.state = 'ready'
-        launcher = LauncherWindow(self.window)
+        launcher = LauncherWindow(self.window, config_store=self.store)
         self.window.attach_launcher(launcher)
         self.addCleanup(launcher.deleteLater)
         launcher._nav_buttons[2].click()
@@ -218,7 +221,7 @@ class WindowBehaviorTests(unittest.TestCase):
         with patch.object(self.window.worker, 'update_settings', side_effect=[211, 212]) as update:
             QTest.mouseClick(launcher.switch_diagnostics, Qt.MouseButton.LeftButton)
             self.assertFalse(launcher.switch_diagnostics.isChecked())
-            self.assertTrue(settings.FULL_DIAGNOSTICS)
+            self.assertTrue(self.store.current.full_diagnostics)
             QTest.mouseClick(launcher.switch_preview, Qt.MouseButton.LeftButton)
             self.assertTrue(launcher.switch_preview.isChecked())
             self.assertFalse(launcher.switch_diagnostics.isChecked())
@@ -229,40 +232,40 @@ class WindowBehaviorTests(unittest.TestCase):
             self.window.worker.command_completed.emit(212, 'update_settings', True, '')
             self.assertFalse(launcher.switch_diagnostics.isChecked())
             self.window.worker.command_completed.emit(211, 'update_settings', True, '')
-        self.assertFalse(settings.FULL_DIAGNOSTICS)
+        self.assertFalse(self.store.current.full_diagnostics)
         saved = read_config(str(self.config_path))
         self.assertFalse(saved['full_diagnostics'])
         self.assertTrue(saved['show_current_screenshot'])
 
     def test_pending_diagnostics_survives_reopen_and_failure_rolls_back_only_itself(self) -> None:
         """等待诊断开启回执时重开配置大厅保留选择；失败只恢复诊断，不关闭预览。"""
-        settings.save_setting('full_diagnostics', False)
+        self.store.update_setting('full_diagnostics', False)
         self.window.worker.state = 'ready'
-        launcher = LauncherWindow(self.window)
+        launcher = LauncherWindow(self.window, config_store=self.store)
         self.window.attach_launcher(launcher)
         self.addCleanup(launcher.deleteLater)
         with patch.object(self.window.worker, 'update_settings', side_effect=[221, 222]):
             launcher.switch_diagnostics.click()
             launcher.switch_preview.click()
             self.assertTrue(launcher.switch_diagnostics.isChecked())
-            reopened = LauncherWindow(self.window)
+            reopened = LauncherWindow(self.window, config_store=self.store)
             self.window.attach_launcher(reopened)
             self.addCleanup(reopened.deleteLater)
             self.assertTrue(reopened.switch_diagnostics.isChecked())
-            self.assertFalse(settings.FULL_DIAGNOSTICS)
+            self.assertFalse(self.store.current.full_diagnostics)
             self.window.worker.command_completed.emit(222, 'update_settings', True, '')
             self.assertTrue(reopened.switch_diagnostics.isChecked())
             self.window.worker.command_completed.emit(221, 'update_settings', False, 'writer unavailable')
         self.assertFalse(reopened.switch_diagnostics.isChecked())
         self.assertTrue(reopened.switch_preview.isChecked())
-        self.assertFalse(settings.FULL_DIAGNOSTICS)
-        self.assertTrue(settings.SHOW_CURRENT_SCREENSHOT)
+        self.assertFalse(self.store.current.full_diagnostics)
+        self.assertTrue(self.store.current.show_current_screenshot)
 
     def test_older_diagnostic_ack_does_not_override_latest_choice(self) -> None:
         """快速开关诊断并打开预览，较早回执不能覆盖最后一次选择。"""
-        settings.save_setting('full_diagnostics', False)
+        self.store.update_setting('full_diagnostics', False)
         self.window.worker.state = 'ready'
-        launcher = LauncherWindow(self.window)
+        launcher = LauncherWindow(self.window, config_store=self.store)
         self.window.attach_launcher(launcher)
         self.addCleanup(launcher.deleteLater)
         with patch.object(self.window.worker, 'update_settings', side_effect=[231, 232, 233, 234]) as update:
@@ -270,12 +273,12 @@ class WindowBehaviorTests(unittest.TestCase):
             launcher.switch_diagnostics.click()
             launcher.switch_preview.click()
             self.window.worker.command_completed.emit(231, 'update_settings', True, '')
-            self.assertTrue(settings.FULL_DIAGNOSTICS)
+            self.assertTrue(self.store.current.full_diagnostics)
             self.assertFalse(launcher.switch_diagnostics.isChecked())
             self.window.worker.command_completed.emit(233, 'update_settings', True, '')
             self.assertFalse(launcher.switch_diagnostics.isChecked())
             self.window.worker.command_completed.emit(232, 'update_settings', True, '')
-            self.assertFalse(settings.FULL_DIAGNOSTICS)
+            self.assertFalse(self.store.current.full_diagnostics)
             launcher.switch_preview.click()
             self.window.worker.command_completed.emit(234, 'update_settings', True, '')
         self.assertFalse(launcher.switch_diagnostics.isChecked())
@@ -318,7 +321,7 @@ class WindowBehaviorTests(unittest.TestCase):
         preview = self.window._screenshot_preview
         self.assertIsNotNone(preview)
         assert preview is not None
-        launcher = LauncherWindow(self.window)
+        launcher = LauncherWindow(self.window, config_store=self.store)
         self.window.attach_launcher(launcher)
         self.addCleanup(launcher.deleteLater)
         self.window.worker.state = "ready"
@@ -331,7 +334,7 @@ class WindowBehaviorTests(unittest.TestCase):
             self.window.on_screenshot_ready(b"late image", {})
             self.assertTrue(preview.isHidden())
             self.window.worker.command_completed.emit(81, "update_settings", True, "")
-        self.assertFalse(settings.SHOW_CURRENT_SCREENSHOT)
+        self.assertFalse(self.store.current.show_current_screenshot)
         self.assertFalse(read_config(str(self.config_path))["show_current_screenshot"])
         self.assertEqual(read_config(str(self.config_path))["custom_key"], "retained")
         self.window.on_screenshot_ready(b"late image", {})
@@ -347,7 +350,7 @@ class WindowBehaviorTests(unittest.TestCase):
         with patch.object(self.window.worker, "update_settings", return_value=83):
             self.window._screenshot_preview.close()
             self.window.worker.fail("process exited")
-        self.assertFalse(settings.SHOW_CURRENT_SCREENSHOT)
+        self.assertFalse(self.store.current.show_current_screenshot)
         self.assertFalse(read_config(str(self.config_path))["show_current_screenshot"])
         self.assertTrue(self.window._screenshot_preview.isHidden())
 
@@ -361,7 +364,7 @@ class WindowBehaviorTests(unittest.TestCase):
             self.window.worker.command_completed.emit(91, "update_settings", True, "")
             self.assertTrue(self.window._screenshot_preview.isHidden())
             self.window.worker.command_completed.emit(92, "update_settings", True, "")
-        self.assertFalse(settings.SHOW_CURRENT_SCREENSHOT)
+        self.assertFalse(self.store.current.show_current_screenshot)
 
     def test_preview_frames_do_not_raise_window(self) -> None:
         """更新画面时不反复抢占设置窗口或游戏的前台层级。"""
@@ -375,7 +378,7 @@ class WindowBehaviorTests(unittest.TestCase):
         """退出记牌器会隐藏预览，但保留用户的下次启动偏好。"""
         self.window.on_show_current_screenshot_changed(1)
         self.window.close()
-        self.assertTrue(settings.SHOW_CURRENT_SCREENSHOT)
+        self.assertTrue(self.store.current.show_current_screenshot)
         self.assertTrue(self.window._screenshot_preview.isHidden())
         self.window.on_screenshot_ready(b"late image", {})
         self.assertTrue(self.window._screenshot_preview.isHidden())
@@ -481,64 +484,61 @@ class WindowBehaviorTests(unittest.TestCase):
 
     def test_launcher_temporarily_unpins_main_window_and_restores_on_close(self) -> None:
         """非模态打开配置大厅期间主窗口不置顶，关闭大厅返回记牌器后恢复置顶。"""
-        with patch.object(settings, "ALWAYS_ON_TOP", True):
-            self.window._apply_always_on_top_state(True)
-            self.settle_events()
-            self.assertTrue(bool(self.window.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
+        self.store.apply_runtime_updates({"ALWAYS_ON_TOP": True})
+        self.window._apply_always_on_top_state(True)
+        self.settle_events()
+        self.assertTrue(bool(self.window.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
 
-            self.window.on_settings_clicked()
-            self.settle_events()
-            launcher = self.window._launcher
-            self.assertIsNotNone(launcher)
-            assert launcher is not None
-            self.assertIsNone(launcher.parent())
-            self.assertFalse(bool(self.window.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
-            self.assertFalse(bool(launcher.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
+        self.window.on_settings_clicked()
+        self.settle_events()
+        launcher = self.window._launcher
+        self.assertIsNotNone(launcher)
+        assert launcher is not None
+        self.assertIsNone(launcher.parent())
+        self.assertFalse(bool(self.window.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
+        self.assertFalse(bool(launcher.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
 
-            launcher.close()
-            self.settle_events()
-            self.assertFalse(launcher.isVisible())
-            self.assertTrue(bool(self.window.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
+        launcher.close()
+        self.settle_events()
+        self.assertFalse(launcher.isVisible())
+        self.assertTrue(bool(self.window.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
 
     def test_preview_window_follows_always_on_top_and_settings_unpin(self) -> None:
         """YOLO 实时预览窗跟随窗口置顶：打开配置大厅期间与主窗同取消置顶，关闭后一并恢复置顶。"""
-        with patch.object(settings, "ALWAYS_ON_TOP", True):
-            self.window._apply_always_on_top_state(True)
-            self.settle_events()
+        self.store.apply_runtime_updates({"ALWAYS_ON_TOP": True})
+        self.window._apply_always_on_top_state(True)
+        self.settle_events()
 
-            self.window.on_settings_clicked()
-            self.settle_events()
-            launcher = self.window._launcher
-            assert launcher is not None
+        self.window.on_settings_clicked()
+        self.settle_events()
+        launcher = self.window._launcher
+        assert launcher is not None
 
-            # 打开大厅期间开启实时预览：不置顶，避免遮挡配置页
-            self.window.on_show_current_screenshot_changed(1)
-            self.settle_events()
-            preview = self.window._screenshot_preview
-            self.assertIsNotNone(preview)
-            assert preview is not None
-            self.assertTrue(preview.isVisible())
-            self.assertFalse(bool(preview.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
+        self.window.on_show_current_screenshot_changed(1)
+        self.settle_events()
+        preview = self.window._screenshot_preview
+        self.assertIsNotNone(preview)
+        assert preview is not None
+        self.assertTrue(preview.isVisible())
+        self.assertFalse(bool(preview.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
 
-            # 关闭大厅后，主窗口与预览窗口同步恢复置顶并保持可见
-            launcher.close()
-            self.settle_events()
-            self.assertTrue(bool(self.window.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
-            self.assertTrue(bool(preview.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
-            self.assertTrue(preview.isVisible())
+        launcher.close()
+        self.settle_events()
+        self.assertTrue(bool(self.window.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
+        self.assertTrue(bool(preview.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
+        self.assertTrue(preview.isVisible())
 
-            # 再次打开大厅时，预览窗口同样临时取消置顶
-            self.window.on_settings_clicked()
-            self.settle_events()
-            self.assertFalse(bool(preview.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
+        self.window.on_settings_clicked()
+        self.settle_events()
+        self.assertFalse(bool(preview.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
 
-            launcher.close()
-            self.settle_events()
-        with patch.object(settings, "ALWAYS_ON_TOP", False):
-            self.window._apply_always_on_top_state(False)
-            self.settle_events()
-            self.assertFalse(bool(self.window.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
-            self.assertFalse(bool(preview.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
+        launcher.close()
+        self.settle_events()
+        self.store.apply_runtime_updates({"ALWAYS_ON_TOP": False})
+        self.window._apply_always_on_top_state(False)
+        self.settle_events()
+        self.assertFalse(bool(self.window.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
+        self.assertFalse(bool(preview.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
 
     def test_closing_main_window_closes_launcher_and_guards_dirty_layout_editor(self) -> None:
         """开着配置大厅和布局编辑器时关闭主窗口，若编辑器有未保存草稿先拦截确认。"""
@@ -554,14 +554,12 @@ class WindowBehaviorTests(unittest.TestCase):
         assert editor is not None
         self.assertTrue(launcher.isHidden())
 
-        # 有未保存修改且用户点“否”取消放弃 -> 拦截主窗口关闭
         editor._dirty = True
         with patch("ui.dialogs.layout_editor_dialog.QMessageBox.question", return_value=QMessageBox.StandardButton.No):
             self.assertFalse(self.window.close())
         self.assertFalse(self.window._closing)
         self.assertTrue(editor.isVisible())
 
-        # 用户选择放弃修改 -> 编辑器、大厅与主窗口一并关闭
         with patch("ui.dialogs.layout_editor_dialog.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes):
             self.assertTrue(self.window.close())
         self.settle_events()

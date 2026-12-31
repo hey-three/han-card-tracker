@@ -11,6 +11,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
 from config import settings
+from config.app_config import AppConfig, ConfigStore
 from ui.dialogs.auto_layout_dialog import AutoLayoutDialog
 
 
@@ -22,16 +23,24 @@ class AutoLayoutDialogTests(unittest.TestCase):
         """保留Qt应用供实际控件布局使用。"""
         cls.app = QApplication.instance() or QApplication([])
 
-    def make_dialog(self, titles: list[str], name: str | None = None) -> AutoLayoutDialog:
+    def make_dialog(
+        self,
+        titles: list[str],
+        name: str | None = None,
+        *,
+        config_store: ConfigStore | None = None,
+    ) -> AutoLayoutDialog:
         """建立并登记测试结束后的控件清理。
 
         Args:
             titles: 完整窗口标题。
             name: 需要恢复的自动布局名称。
+            config_store: 可选隔离配置管家。
+
         Returns:
             待验证对话框。
         """
-        dialog = AutoLayoutDialog(titles, initial_layout_name=name)
+        dialog = AutoLayoutDialog(titles, initial_layout_name=name, config_store=config_store)
         self.addCleanup(self.dispose_dialog, dialog)
         return dialog
 
@@ -74,36 +83,38 @@ class AutoLayoutDialogTests(unittest.TestCase):
 
     def test_existing_preset_reopens_target_even_when_window_is_not_running(self) -> None:
         """编辑已保存项可以恢复名称和暂未运行的窗口，取消不落配置。"""
-        with patch.object(settings, 'WINDOW_LAYOUTS', {
-            '已保存': {'window_title': 'Not running', 'mode': 'auto', 'layout': {}},
-        }):
-            dialog = self.make_dialog(['Other'], '已保存')
-            self.assertEqual(dialog.edit_name.text(), '已保存')
-            self.assertEqual(dialog.combo_window.currentText(), 'Not running')
-            with patch.object(settings, 'save_window_layout') as save:
-                dialog.reject()
-                save.assert_not_called()
+        store = settings.create_memory_store(
+            AppConfig(window_layouts={'已保存': {'window_title': 'Not running', 'mode': 'auto', 'layout': {}}})
+        )
+        dialog = self.make_dialog(['Other'], '已保存', config_store=store)
+        self.assertEqual(dialog.edit_name.text(), '已保存')
+        self.assertEqual(dialog.combo_window.currentText(), 'Not running')
+        with patch.object(store, 'save_window_layout') as save:
+            dialog.reject()
+            save.assert_not_called()
 
     def test_validation_collision_and_overwrite_decline_keep_draft(self) -> None:
         """空名、手动同名、拒绝覆盖均不接受，确认自动覆盖后才返回草稿。"""
-        with patch.object(settings, 'WINDOW_LAYOUTS', {
-            'Manual': {'window_title': 'M', 'layout': {}},
-            'Auto': {'window_title': 'A', 'mode': 'auto', 'layout': {}},
-        }):
-            dialog = self.make_dialog(['Game'])
-            for name in (' ', 'Manual'):
-                dialog.edit_name.setText(name)
-                with patch('ui.dialogs.auto_layout_dialog.QMessageBox.warning') as warning:
-                    dialog.accept()
-                    warning.assert_called_once()
-                self.assertNotEqual(dialog.result(), QDialog.DialogCode.Accepted)
-            dialog.edit_name.setText('Auto')
-            with patch('ui.dialogs.auto_layout_dialog.QMessageBox.question', return_value=QMessageBox.StandardButton.No):
+        store = settings.create_memory_store(
+            AppConfig(window_layouts={
+                'Manual': {'window_title': 'M', 'layout': {}},
+                'Auto': {'window_title': 'A', 'mode': 'auto', 'layout': {}},
+            })
+        )
+        dialog = self.make_dialog(['Game'], config_store=store)
+        for name in (' ', 'Manual'):
+            dialog.edit_name.setText(name)
+            with patch('ui.dialogs.auto_layout_dialog.QMessageBox.warning') as warning:
                 dialog.accept()
+                warning.assert_called_once()
             self.assertNotEqual(dialog.result(), QDialog.DialogCode.Accepted)
-            with patch('ui.dialogs.auto_layout_dialog.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes):
-                dialog.accept()
-            self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
+        dialog.edit_name.setText('Auto')
+        with patch('ui.dialogs.auto_layout_dialog.QMessageBox.question', return_value=QMessageBox.StandardButton.No):
+            dialog.accept()
+        self.assertNotEqual(dialog.result(), QDialog.DialogCode.Accepted)
+        with patch('ui.dialogs.auto_layout_dialog.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes):
+            dialog.accept()
+        self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
 
 
 if __name__ == '__main__':

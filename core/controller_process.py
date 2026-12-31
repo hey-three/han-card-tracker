@@ -42,9 +42,9 @@ def run_controller_loop(
         from config import settings
         from core.game_controller import GameController
 
-        settings.apply_runtime_settings(snapshot)
+        store = settings.create_runtime_store(snapshot)
         recorder = DiagnosticRecorder(settings.BASE_DIR, notify)
-        controller = GameController(layout_name)
+        controller = GameController(layout_name, config_store=store)
         controller.attach_diagnostics(recorder)
         controller.start_frame_buffer()
     except Exception:

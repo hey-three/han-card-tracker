@@ -8,7 +8,7 @@ from config.packing_profile import MEASURED_CARD_HEIGHTS, PACKED_INPUT_SIZE, REF
 from core.packing.square_packing import _source_rects, make_rect_plan, union_area
 from core.packing.frame_packing import Detection, PackingPlan, Tile
 from core.packing.packed_pipeline import PackedPipeline
-from utils.preview_packing import EXAMPLE_LAYOUTS
+from scripts.tools.preview_packing import EXAMPLE_LAYOUTS
 
 
 class StagedPackingTests(unittest.TestCase):

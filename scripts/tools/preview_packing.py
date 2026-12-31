@@ -77,7 +77,7 @@ def synthetic_frame(regions: Sequence[Box] = EXAMPLE_LAYOUTS["full"]) -> tuple[I
 
 def main() -> None:
     """输出两套五区的实际画布、讲解对照图及面积报告，均可安全加入项目文档。"""
-    output = Path(__file__).resolve().parent.parent / "docs/assets"
+    output = Path(__file__).resolve().parents[2] / "docs/assets"
     output.mkdir(parents=True, exist_ok=True)
     reports: dict[str, dict[str, object]] = {}
     for name, regions in EXAMPLE_LAYOUTS.items():

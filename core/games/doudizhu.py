@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from time import monotonic
 import time
 
+from config.app_config import AppConfig
 import config.settings as settings
 from config.settings import HAS_STARTED, STARTED_RECORD_CARD, WAIT_BEGIN
 from core.games.base_tracker import BaseCardTracker
@@ -43,13 +44,14 @@ class DoudizhuTracker(BaseCardTracker):
         _hand_cleared_for_next_round: 换局等待时是否已观察到手牌清空。
     """
 
-    def __init__(self, layout_name: str | None = None) -> None:
+    def __init__(self, layout_name: str | None = None, *, config: AppConfig | None = None) -> None:
         """创建尚未开局的斗地主跟踪器。
 
         Args:
             layout_name: 当前布局名称。
+            config: 可选的不可变运行时配置快照；省略时读取默认配置。
         """
-        super().__init__(layout_name)
+        super().__init__(layout_name, config=config)
         self.awaiting_next_round = False
         self.round_end_reason = ""
         self._initial_hand: list[str] = []
@@ -59,23 +61,21 @@ class DoudizhuTracker(BaseCardTracker):
         self._empty_since: float | None = None
         self._hand_cleared_for_next_round = True
 
-    @staticmethod
-    def _required_frames() -> int:
+    def _required_frames(self) -> int:
         """读取当前连续确认所需的最小帧数设置。
 
         Returns:
             不小于 1 的确认帧阈值。
         """
-        return max(1, int(settings.FRAME_LENGTH))
+        return max(1, int(self._config.frame_length))
 
-    @staticmethod
-    def _is_hand_only_mode() -> bool:
+    def _is_hand_only_mode(self) -> bool:
         """判断当前是否处于“仅手牌”开局触发模式。
 
         Returns:
             配置为 ``hand_only`` 时返回 True，否则返回 False。
         """
-        return settings.OPENING_TRIGGER == "hand_only"
+        return self._config.opening_trigger == "hand_only"
 
     @staticmethod
     def _is_valid_cards(cards: Sequence[str], *, max_count: int | None = None) -> bool:
@@ -154,7 +154,7 @@ class DoudizhuTracker(BaseCardTracker):
         if self._empty_since is None:
             self._empty_since = now
         self._empty_frames += 1
-        if self._empty_frames >= max(3, required) and now - self._empty_since >= settings.RESET_TIME:
+        if self._empty_frames >= max(3, required) and now - self._empty_since >= self._config.reset_time:
             self.begin_waiting(reason)
 
     def observe_round_presence(self, present: bool | None, hand_present: bool | None = None) -> None:
@@ -214,7 +214,7 @@ class DoudizhuTracker(BaseCardTracker):
         for cache in self.frame_caches.values():
             cache.clear()
         self._advance_empty_end_timer(
-            f"底牌区和本家手牌区连续至少 {settings.RESET_TIME:g} 秒且多帧无牌，本局已重置"
+            f"底牌区和本家手牌区连续至少 {self._config.reset_time:g} 秒且多帧无牌，本局已重置"
         )
 
     def get_cards_number(
@@ -245,7 +245,7 @@ class DoudizhuTracker(BaseCardTracker):
             if not hand_present:
                 self.frame_caches["player_hand"].clear()
                 self._advance_empty_end_timer(
-                    f"本家手牌区连续至少 {settings.RESET_TIME:g} 秒且多帧无牌，本局已重置"
+                    f"本家手牌区连续至少 {self._config.reset_time:g} 秒且多帧无牌，本局已重置"
                 )
             return self.remain_cards, self.show_cards, self._last_yolo_ms
 

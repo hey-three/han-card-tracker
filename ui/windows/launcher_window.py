@@ -30,6 +30,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from config.app_config import AppConfig, ConfigStore, PLACEHOLDER_LAYOUT_NAME
 from config.options import (
     CONFIDENCE_OPTIONS,
     CONFIDENCE_TEXT_OPTIONS,
@@ -87,15 +88,23 @@ class LauncherWindow(QWidget):
     launcher_hidden = Signal()
     launcher_exit_requested = Signal()
 
-    def __init__(self, owner: CardUI, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        owner: CardUI,
+        parent: QWidget | None = None,
+        *,
+        config_store: ConfigStore | None = None,
+    ) -> None:
         """创建配置大厅并绑定主窗口设置回调与后台服务状态。
 
         Args:
             owner: 关联的主记牌器窗口实例。
             parent: 可选父控件，默认独立顶层窗口。
+            config_store: 可选配置管家；省略时沿用 ``owner.config_store``。
         """
         super().__init__(parent)
         self._owner = owner
+        self._config_store: ConfigStore = config_store if config_store is not None else owner.config_store
         self._tokens: ThemeTokens = resolve_theme_tokens(self)
         self._applying_theme = False
         self._first_show = True
@@ -113,6 +122,11 @@ class LauncherWindow(QWidget):
         self._apply_theme()
         self.refresh_from_settings()
         self.update_worker_status(owner.worker.state, owner.worker.is_loading_model)
+
+    @property
+    def _config(self) -> AppConfig:
+        """返回配置管家中的最新不可变配置快照。"""
+        return self._config_store.current
 
     def _build_ui(self) -> None:
         """搭建左侧导航栏 + 右侧页头/滚动内容/底部固定操作栏三段式结构。"""
@@ -416,7 +430,7 @@ class LauncherWindow(QWidget):
 
         self.combo_model = FluentComboBox(infer_card)
         self.combo_model.setFixedWidth(132)
-        self.combo_model.addItems(settings._scan_model_dirs())
+        self.combo_model.addItems(self._config_store.available_models())
         self.combo_model.currentIndexChanged.connect(self._owner.on_model_changed)
         infer_card.add_setting_row(
             "YOLO 模型",
@@ -424,7 +438,11 @@ class LauncherWindow(QWidget):
             self.combo_model,
         )
 
-        device_labels = [DEVICE_OPTIONS[0][1]] if settings.CPU_ONLY_BUILD else [label for _, label in DEVICE_OPTIONS]
+        device_labels = (
+            [DEVICE_OPTIONS[0][1]]
+            if self._config_store.cpu_only_build
+            else [label for _, label in DEVICE_OPTIONS]
+        )
         self.seg_device = SegmentedControl(device_labels, infer_card)
         self.seg_device.index_changed.connect(self._owner.on_device_changed)
         infer_card.add_setting_row(
@@ -771,12 +789,12 @@ class LauncherWindow(QWidget):
             if widget is not None:
                 widget.deleteLater()
 
-        usable = settings.has_usable_layout()
-        current_is_placeholder = self._owner.layout_name == settings.PLACEHOLDER_LAYOUT_NAME
+        usable = self._config_store.has_usable_layout()
+        current_is_placeholder = self._owner.layout_name == PLACEHOLDER_LAYOUT_NAME
         self.onboarding_banner.setVisible((not usable) or current_is_placeholder)
 
         entries: list[tuple[str, dict]] = []
-        for name, cfg in settings.WINDOW_LAYOUTS.items():
+        for name, cfg in self._config.window_layouts.items():
             mode = "auto" if cfg.get("mode") == "auto" else "manual"
             if self._layout_filter == 1 and mode != "manual":
                 continue
@@ -802,7 +820,7 @@ class LauncherWindow(QWidget):
                 window_title=str(cfg.get("window_title", "")),
                 is_selected=(name == self._owner.layout_name),
                 tokens=self._tokens,
-                is_placeholder=(name == settings.PLACEHOLDER_LAYOUT_NAME),
+                is_placeholder=(name == PLACEHOLDER_LAYOUT_NAME),
                 parent=self.layout_cards_host,
             )
             card.selected.connect(self._on_layout_card_selected)
@@ -825,7 +843,7 @@ class LauncherWindow(QWidget):
         Args:
             layout_name: 待编辑布局名称。
         """
-        cfg = settings.WINDOW_LAYOUTS.get(layout_name, {})
+        cfg = self._config.window_layouts.get(layout_name, {})
         if cfg.get("mode") == "auto":
             self._open_auto_editor(layout_name)
         else:
@@ -837,7 +855,7 @@ class LauncherWindow(QWidget):
         Args:
             layout_name: 待删除布局名称。
         """
-        if len(settings.WINDOW_LAYOUTS) <= 1:
+        if len(self._config.window_layouts) <= 1:
             QMessageBox.warning(self, "无法删除", "至少需要保留一个布局配置。")
             return
         confirm = QMessageBox.question(
@@ -869,14 +887,14 @@ class LauncherWindow(QWidget):
     def _on_diag_disk_edited(self) -> None:
         """提交编辑后的诊断磁盘上限。"""
         val = self.spin_diag_disk.value()
-        if val != float(settings.DIAGNOSTIC_DISK_GIB):
+        if val != float(self._config.diagnostic_disk_gib):
             self._owner.on_diagnostic_disk_changed(val)
 
     def _on_primary_action_clicked(self) -> None:
         """点击右下角「开始记牌 / 返回记牌器」按钮时的校验与流转。"""
         if (not self._tracking_active) and (
-            not settings.has_usable_layout()
-            or self._owner.layout_name == settings.PLACEHOLDER_LAYOUT_NAME
+            not self._config_store.has_usable_layout()
+            or self._owner.layout_name == PLACEHOLDER_LAYOUT_NAME
         ):
             self._switch_page(0)
             self._nav_buttons[0].setChecked(True)
@@ -918,7 +936,7 @@ class LauncherWindow(QWidget):
             self.btn_restart_worker.hide()
         elif state == "ready":
             self.engine_badge.set_status("模型已就绪", "success", self._tokens)
-            self.lbl_engine_hint.setText(f"当前模型：{settings.YOLO_MODEL_NAME or '未选择'} · 点击右下角即刻记牌")
+            self.lbl_engine_hint.setText(f"当前模型：{self._config.yolo_model_name or '未选择'} · 点击右下角即刻记牌")
             self.btn_restart_worker.hide()
         else:
             self.engine_badge.set_status("服务未启动", "neutral", self._tokens)
@@ -932,29 +950,30 @@ class LauncherWindow(QWidget):
             selected_name: 可选高亮布局名称（主窗口已维护 ``layout_name``）。
         """
         self._rebuild_layout_cards()
-        cfg = settings.WINDOW_LAYOUTS.get(selected_name or self._owner.layout_name, {})
+        cfg = self._config.window_layouts.get(selected_name or self._owner.layout_name, {})
         self.seg_home_inference.setEnabled(cfg.get("mode", "manual") != "auto")
 
     def refresh_from_settings(self) -> None:
         """将当前已确认的运行设置无副作用地同步到全部五个页面控件。"""
         owner = self._owner
+        cfg = self._config
         self.refresh_layout_list(owner.layout_name)
 
-        trigger = str(owner.settings_controller.value_for_display("opening_trigger", settings.OPENING_TRIGGER))
+        trigger = str(owner.settings_controller.value_for_display("opening_trigger", cfg.opening_trigger))
         trigger_idx = int(trigger == "hand_only")
         for ctrl in self._trigger_mirrors:
             ctrl.set_current_index_silently(trigger_idx)
 
-        self.seg_home_inference.set_current_index_silently(0 if settings.PACKED_INFERENCE else 1)
-        self.seg_arrangement.set_current_index_silently(int(settings.PANEL_ARRANGEMENT == "horizontal"))
+        self.seg_home_inference.set_current_index_silently(0 if cfg.packed_inference else 1)
+        self.seg_arrangement.set_current_index_silently(int(cfg.panel_arrangement == "horizontal"))
         self.seg_device.set_current_index_silently(
-            1 if (not settings.CPU_ONLY_BUILD and settings.DEVICE_CHOICE == "cuda") else 0
+            1 if (not self._config_store.cpu_only_build and cfg.device_choice == "cuda") else 0
         )
 
-        self._set_combo_safely(self.combo_model, self.combo_model.findText(settings.YOLO_MODEL_NAME or ""))
+        self._set_combo_safely(self.combo_model, self.combo_model.findText(cfg.yolo_model_name or ""))
         self._set_combo_safely(
             self.combo_confidence,
-            nearest_numeric_index(CONFIDENCE_OPTIONS, float(settings.YOLO_CONFIDENCE_THRESHOLD)),
+            nearest_numeric_index(CONFIDENCE_OPTIONS, float(cfg.yolo_confidence_threshold)),
         )
         self._set_combo_safely(
             self.combo_interval,
@@ -962,31 +981,36 @@ class LauncherWindow(QWidget):
         )
         self._set_combo_safely(
             self.combo_reset_time,
-            nearest_numeric_index(RESET_TIME_OPTIONS, float(settings.RESET_TIME)),
+            nearest_numeric_index(RESET_TIME_OPTIONS, float(cfg.reset_time)),
         )
         self._set_combo_safely(
             self.combo_frame_length,
-            self.combo_frame_length.findText(str(settings.FRAME_LENGTH)),
+            self.combo_frame_length.findText(str(cfg.frame_length)),
         )
         self._set_combo_safely(
             self.combo_ref_limit,
-            nearest_numeric_index(LAYOUT_REFERENCE_LIMIT_OPTIONS, int(settings.LAYOUT_REFERENCE_LIMIT)),
+            nearest_numeric_index(LAYOUT_REFERENCE_LIMIT_OPTIONS, int(cfg.layout_reference_limit)),
         )
 
-        self.switch_topmost.set_checked_silently(bool(settings.ALWAYS_ON_TOP))
-        self.switch_played.set_checked_silently(bool(settings.SHOW_PLAYED_CARDS))
-        self.switch_status.set_checked_silently(bool(settings.SHOW_LAYOUT_STATUS))
-        self.switch_timing.set_checked_silently(bool(settings.SHOW_TIMING))
+        self.switch_topmost.set_checked_silently(bool(cfg.always_on_top))
+        self.switch_played.set_checked_silently(bool(cfg.show_played_cards))
+        self.switch_status.set_checked_silently(bool(cfg.show_layout_status))
+        self.switch_timing.set_checked_silently(bool(cfg.show_timing))
         for ctrl in self._skip_mirrors:
-            ctrl.set_checked_silently(bool(settings.SKIP_LAUNCHER))
+            ctrl.set_checked_silently(bool(cfg.skip_launcher))
         self.switch_preview.set_checked_silently(bool(owner._preview_requested))
-        self.switch_debug.set_checked_silently(bool(settings.DEBUG_MODE))
+        self.switch_debug.set_checked_silently(bool(cfg.debug_mode))
         self.switch_diagnostics.set_checked_silently(
-            bool(owner.settings_controller.value_for_display("full_diagnostics", settings.FULL_DIAGNOSTICS))
+            bool(owner.settings_controller.value_for_display("full_diagnostics", cfg.full_diagnostics))
         )
 
-        self.spin_diag_disk.set_value_silently(float(settings.DIAGNOSTIC_DISK_GIB))
+        self.spin_diag_disk.set_value_silently(float(cfg.diagnostic_disk_gib))
         self.update_worker_status(owner.worker.state, owner.worker.is_loading_model)
+
+    @property
+    def _config(self) -> AppConfig:
+        """返回配置管家中的最新不可变配置快照。"""
+        return self._config_store.current
 
     @staticmethod
     def _set_combo_safely(combo: QComboBox, index: int) -> None:

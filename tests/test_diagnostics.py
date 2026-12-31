@@ -13,7 +13,6 @@ from unittest.mock import Mock, patch
 
 from PIL import Image
 
-from config import settings
 from core.diagnostics import DiagnosticFrame, DiagnosticLimits, DiagnosticRecorder
 from core.diagnostics.state import decision_reasons, tracker_snapshot
 from core.diagnostics.storage import DailyLog, SessionStorage, StorageLimitError, _replace_with_retry

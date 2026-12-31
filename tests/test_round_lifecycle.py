@@ -9,10 +9,11 @@ from unittest.mock import Mock, patch
 from PIL import Image
 
 from config import settings
+from config.app_config import AppConfig
 from config.packing_profile import PACKED_INPUT_SIZE, stage_regions
 from core.game_controller import GameController
 from core.games.doudizhu import DoudizhuTracker
-from core.layout.auto_layout import AutoLayoutAnalyzer, CardBox
+from core.layout.auto_layout import CardBox
 from core.layout.layout_analyzer import LayoutAnalyzer
 from core.packing.square_packing import make_rect_plan
 from core.types import Detection
@@ -24,13 +25,22 @@ class RoundLifecycleTests(unittest.TestCase):
     """使用真实控制器、分区与跟踪器，仅替换窗口和模型边界。"""
 
     def setUp(self) -> None:
-        """建立一张底牌与十七张手牌开局，使用可控时钟而非真实等待。"""
-        self.enterContext(patch.multiple(settings, FRAME_LENGTH=3, SHOW_CURRENT_SCREENSHOT=False, DEBUG_MODE=False,
-                                        PACKED_INFERENCE=True, RESET_TIME=3., OPENING_TRIGGER="bottom_only"))
-        config = settings.validate_layout({"window_title": "Game", "mode": "auto", "layout": {}})
-        self.enterContext(patch.object(settings, "WINDOW_LAYOUTS", {"Auto": config}))
+        """通过纯内存 ConfigStore 建立一张底牌与十七张手牌开局，零全局配置补丁。"""
+        layout_cfg = settings.validate_layout({"window_title": "Game", "mode": "auto", "layout": {}})
+        self.store = settings.create_memory_store(
+            AppConfig(
+                frame_length=3,
+                show_current_screenshot=False,
+                debug_mode=False,
+                packed_inference=True,
+                reset_time=3.0,
+                opening_trigger="bottom_only",
+                current_layout="Auto",
+                window_layouts={"Auto": layout_cfg},
+            )
+        )
         with patch.object(GameController, "_create_inferencer", return_value=Mock()), patch("core.game_controller.ScreenCapture"):
-            self.controller = GameController("Auto")
+            self.controller = GameController("Auto", config_store=self.store)
         self.hand = opening()[:-3]
         self.bottom = row(["A"], .43, .1, .035, .035)
         self.image = Image.new("RGB", (1000, 800), (20, 60, 80))
@@ -67,7 +77,7 @@ class RoundLifecycleTests(unittest.TestCase):
         for _ in range(count):
             if self.manual_plan is not None:
                 recording = self.tracker.state == settings.STARTED_RECORD_CARD
-                hand_only = settings.OPENING_TRIGGER == "hand_only"
+                hand_only = self.controller.config.opening_trigger == "hand_only"
                 names, regions, _ = stage_regions(
                     self.controller.layout_config['layout'], recording, hand_only=hand_only,
                 )
@@ -122,8 +132,8 @@ class RoundLifecycleTests(unittest.TestCase):
             recorder = DiagnosticRecorder(directory)
             self.controller.reset()
             try:
-                with patch.object(settings, 'FULL_DIAGNOSTICS', True):
-                    self.controller.attach_diagnostics(recorder)
+                self.store.apply_runtime_updates({"FULL_DIAGNOSTICS": True})
+                self.controller.attach_diagnostics(recorder)
                 self.feed(self.hand, 1, bottom=[])
                 recorder._queue.join()
                 for _ in range(4):
@@ -162,8 +172,8 @@ class RoundLifecycleTests(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         recorder = DiagnosticRecorder(directory.name)
         self.addCleanup(recorder.close)
-        self.enterContext(patch.object(settings, 'FULL_DIAGNOSTICS', True))
-        self.enterContext(patch.object(settings, 'YOLO_MODEL_PATH', 'missing-model.pt'))
+        from dataclasses import replace
+        self.store.commit_runtime_config(replace(self.store.current, full_diagnostics=True, yolo_model_path='missing-model.pt'))
         self.controller.reset()
         self.controller.attach_diagnostics(recorder)
         self.controller.request_context = (42, 4)
@@ -188,13 +198,13 @@ class RoundLifecycleTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(dir='tests/.tmp') as directory:
             recorder = DiagnosticRecorder(directory)
             try:
-                with patch.object(settings, 'FULL_DIAGNOSTICS', True), \
-                        patch.object(settings, 'YOLO_MODEL_PATH', 'missing-model.pt'):
-                    self.controller.reset()
-                    self.controller.attach_diagnostics(recorder)
-                    self.controller.yolo_inferencer.restore_result.side_effect = lambda raw, image, cards: raw_result(list(cards))
-                    bad_name = 'K' if self.hand[0].name != 'K' else 'Q'
-                    self.feed([*self.hand, CardBox(bad_name, self.hand[0].bbox)], count=4)
+                from dataclasses import replace
+                self.store.commit_runtime_config(replace(self.store.current, full_diagnostics=True, yolo_model_path='missing-model.pt'))
+                self.controller.reset()
+                self.controller.attach_diagnostics(recorder)
+                self.controller.yolo_inferencer.restore_result.side_effect = lambda raw, image, cards: raw_result(list(cards))
+                bad_name = 'K' if self.hand[0].name != 'K' else 'Q'
+                self.feed([*self.hand, CardBox(bad_name, self.hand[0].bbox)], count=4)
                 self.assertTrue(recorder.stop(3))
                 frames = list(Path(directory).glob('diagnostics/session_*/**/frames/*/frame.json'))
                 self.assertEqual(len(frames), 4)
@@ -243,23 +253,23 @@ class RoundLifecycleTests(unittest.TestCase):
 
     def test_hand_only_pipeline_starts_without_bottom_and_expands_superset_hand(self) -> None:
         """仅手牌模式下自动与手动布局均无需底牌直接开局扣牌，手牌超集扩充补扣差集且自动布局同步扩展横向参照。"""
-        with patch.object(settings, "OPENING_TRIGGER", "hand_only"):
-            for manual in (False, True):
-                with self.subTest(manual=manual):
-                    if manual:
-                        self.use_manual_layout()
-                    self.controller.reset()
-                    partial = row(["three", "four", "five"], .42, .76)
-                    self.feed(partial, 3, bottom=[])
-                    self.assertEqual(self.tracker.state, settings.STARTED_RECORD_CARD)
-                    self.assertEqual(sum(self.tracker.remain_cards.values()), 51)
-                    expanded = row(["three", "four", "five", "six", "seven", "eight", "nine", "ten"], .10, .76, .095, .04)
-                    self.feed(expanded, 3, bottom=[])
-                    self.assertEqual(sum(self.tracker.remain_cards.values()), 54 - 8)
-                    # 验证窄手牌扩展为宽手牌后，左右对手出牌在自动与手动布局下均能准确归属扣牌
-                    self.feed(expanded + row(["A", "K", "Q", "J", "ten"], .14, .37), 3, bottom=[])
-                    self.assertEqual(self.tracker.show_cards["left"], [["A", "K", "Q", "J", "10"]])
-                    self.assertEqual(sum(self.tracker.remain_cards.values()), 54 - 8 - 5)
+        self.controller.update_settings({"OPENING_TRIGGER": "hand_only"})
+        for manual in (False, True):
+            with self.subTest(manual=manual):
+                if manual:
+                    self.use_manual_layout()
+                self.controller.reset()
+                partial = row(["three", "four", "five"], .42, .76)
+                self.feed(partial, 3, bottom=[])
+                self.assertEqual(self.tracker.state, settings.STARTED_RECORD_CARD)
+                self.assertEqual(sum(self.tracker.remain_cards.values()), 51)
+                expanded = row(["three", "four", "five", "six", "seven", "eight", "nine", "ten"], .10, .76, .095, .04)
+                self.feed(expanded, 3, bottom=[])
+                self.assertEqual(sum(self.tracker.remain_cards.values()), 54 - 8)
+                # 验证窄手牌扩展为宽手牌后，左右对手出牌在自动与手动布局下均能准确归属扣牌
+                self.feed(expanded + row(["A", "K", "Q", "J", "ten"], .14, .37), 3, bottom=[])
+                self.assertEqual(self.tracker.show_cards["left"], [["A", "K", "Q", "J", "10"]])
+                self.assertEqual(sum(self.tracker.remain_cards.values()), 54 - 8 - 5)
 
     def test_bottom_count_or_class_changes_do_not_require_three_identical_cards(self) -> None:
         """底牌的一、二、三张及类别变化都只按存在性判断。"""
@@ -336,7 +346,7 @@ class RoundLifecycleTests(unittest.TestCase):
         self.feed([], 1, bottom=[], step=1.2)
         self.assertTrue(self.tracker.awaiting_next_round)
         self.feed(self.hand)
-        settings.FRAME_LENGTH = 6
+        self.controller.update_settings({"FRAME_LENGTH": 6})
         self.feed([], 5, bottom=[])
         self.assertFalse(self.tracker.awaiting_next_round)
         self.feed([], 1, bottom=[])
@@ -370,7 +380,7 @@ class RoundLifecycleTests(unittest.TestCase):
 
     def test_preview_shows_last_actual_input_for_full_and_packed(self) -> None:
         """JPEG保持原始输入，标注元数据随原图/拼图切换，拼图漏底牌也不回退原图。"""
-        settings.SHOW_CURRENT_SCREENSHOT = True
+        self.controller.update_settings({"SHOW_CURRENT_SCREENSHOT": True})
         self.feed(self.hand, 1)
         self.assertEqual(Image.open(BytesIO(self.controller.last_screenshot_jpeg)).size, self.image.size)
         self.assertIn('player_hand', self.controller.last_screenshot_regions)
@@ -389,7 +399,7 @@ class RoundLifecycleTests(unittest.TestCase):
         self.assertEqual(Image.open(BytesIO(self.controller.last_screenshot_jpeg)).size, PACKED_INPUT_SIZE)
         self.assertEqual(self.controller.packed_pipeline.timings["model_calls"], 1.)
         self.assertTrue(all(key.startswith('packed:') for key in self.controller.last_screenshot_regions))
-        settings.SHOW_CURRENT_SCREENSHOT = False
+        self.controller.update_settings({"SHOW_CURRENT_SCREENSHOT": False})
         self.feed(self.hand, 1)
         self.assertIsNone(self.controller.last_screenshot_jpeg)
         self.assertEqual(self.controller.last_screenshot_regions, {})
@@ -397,8 +407,7 @@ class RoundLifecycleTests(unittest.TestCase):
     def test_manual_original_preview_uses_all_five_saved_regions(self) -> None:
         """手动原图显示保存的五框，不仅显示当前参与业务的两区或四区。"""
         self.use_manual_layout()
-        settings.SHOW_CURRENT_SCREENSHOT = True
-        settings.PACKED_INFERENCE = False
+        self.controller.update_settings({"SHOW_CURRENT_SCREENSHOT": True, "PACKED_INFERENCE": False})
         self.feed(self.hand, 1)
         self.assertEqual(self.controller.last_screenshot_regions,
                          {key: tuple(bounds) for key, bounds in self.controller.layout_config['layout'].items()})
@@ -406,7 +415,7 @@ class RoundLifecycleTests(unittest.TestCase):
 
     def test_invalid_capture_does_not_publish_previous_input_as_new_preview(self) -> None:
         """截图失败时不能重发上一帧的输入图。"""
-        settings.SHOW_CURRENT_SCREENSHOT = True
+        self.controller.update_settings({"SHOW_CURRENT_SCREENSHOT": True})
         self.feed(self.hand, 1)
         self.assertIsNotNone(self.controller.last_screenshot_jpeg)
         self.feed([], 1, captured=False)
@@ -414,34 +423,33 @@ class RoundLifecycleTests(unittest.TestCase):
 
     def test_auto_remains_full_regardless_of_legacy_preference(self) -> None:
         """本次业务变更不改变自动布局始终整图的路线。"""
-        settings.PACKED_INFERENCE = True
+        self.controller.update_settings({"PACKED_INFERENCE": True})
         self.feed(self.hand, 4)
         self.controller.yolo_inferencer.detect_packed.assert_not_called()
 
     def test_before_bottom_appears_only_opening_tiles_are_inferred(self) -> None:
         """仅底牌模式无底牌时保持二区等待；仅手牌模式开局前单手牌1区确认后立即切四区记牌，均不回退整图。"""
         self.use_manual_layout()
-        settings.SHOW_CURRENT_SCREENSHOT = True
-        with patch.object(settings, "OPENING_TRIGGER", "bottom_only"):
-            self.controller.reset()
-            self.controller.yolo_inferencer.reset_mock()
-            self.feed(self.hand, 5, bottom=[])
-            self.assertEqual(self.tracker.state, settings.WAIT_BEGIN)
-            self.controller.yolo_inferencer.detect.assert_not_called()
-            self.assertEqual(self.controller.last_performance['region_count'], 2.)
-        with patch.object(settings, "OPENING_TRIGGER", "hand_only"):
-            self.controller.reset()
-            self.controller.yolo_inferencer.reset_mock()
-            self.feed(self.hand, 2, bottom=[])
-            self.assertEqual(self.tracker.state, settings.WAIT_BEGIN)
-            self.assertEqual(self.controller.last_performance['region_count'], 1.)
-            self.feed(self.hand, 1, bottom=[])
-            self.assertEqual(self.tracker.state, settings.STARTED_RECORD_CARD)
-            self.feed(self.hand, 1, bottom=[])
-            self.controller.yolo_inferencer.detect.assert_not_called()
-            self.assertEqual(self.controller.yolo_inferencer.detect_packed.call_count, 4)
-            self.assertEqual(self.controller.last_performance['region_count'], 4.)
-            self.assertEqual(Image.open(BytesIO(self.controller.last_screenshot_jpeg)).size, PACKED_INPUT_SIZE)
+        self.controller.update_settings({"SHOW_CURRENT_SCREENSHOT": True, "OPENING_TRIGGER": "bottom_only"})
+        self.controller.reset()
+        self.controller.yolo_inferencer.reset_mock()
+        self.feed(self.hand, 5, bottom=[])
+        self.assertEqual(self.tracker.state, settings.WAIT_BEGIN)
+        self.controller.yolo_inferencer.detect.assert_not_called()
+        self.assertEqual(self.controller.last_performance['region_count'], 2.)
+        self.controller.update_settings({"OPENING_TRIGGER": "hand_only"})
+        self.controller.reset()
+        self.controller.yolo_inferencer.reset_mock()
+        self.feed(self.hand, 2, bottom=[])
+        self.assertEqual(self.tracker.state, settings.WAIT_BEGIN)
+        self.assertEqual(self.controller.last_performance['region_count'], 1.)
+        self.feed(self.hand, 1, bottom=[])
+        self.assertEqual(self.tracker.state, settings.STARTED_RECORD_CARD)
+        self.feed(self.hand, 1, bottom=[])
+        self.controller.yolo_inferencer.detect.assert_not_called()
+        self.assertEqual(self.controller.yolo_inferencer.detect_packed.call_count, 4)
+        self.assertEqual(self.controller.last_performance['region_count'], 4.)
+        self.assertEqual(Image.open(BytesIO(self.controller.last_screenshot_jpeg)).size, PACKED_INPUT_SIZE)
 
     def test_empty_and_unknown_opening_results_never_infer_full_frame(self) -> None:
         """两区全空可继续等待，结果未知也不能以整图推理代替开局输入。"""

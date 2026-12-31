@@ -36,19 +36,18 @@ class LayoutDraftTests(unittest.TestCase):
         cls.app = QApplication.instance() or QApplication([])
 
     def setUp(self) -> None:
-        """构造甲为当前、乙为编辑目标的配置，检验不会误覆盖活动布局。"""
+        """构造甲为当前、乙为编辑目标的隔离 ConfigStore，零全局配置补丁。"""
         directory = self.enterContext(tempfile.TemporaryDirectory(dir='tests/.tmp'))
-        self.path = Path(directory)/'config.yaml'
+        self.path = Path(directory) / 'config.yaml'
         regions = {key: [.1, .1, .4, .3] for key in REGION_KEYS}
-        layouts = {name: {'mode': 'manual', 'window_title': 'Game', 'layout': deepcopy(regions)}
-                   for name in ('甲', '乙')}
+        layouts = {
+            name: {'mode': 'manual', 'window_title': 'Game', 'layout': deepcopy(regions)}
+            for name in ('甲', '乙')
+        }
         self.path.write_text(yaml.safe_dump({'window_layouts': layouts, 'current_layout': '甲'}), encoding='utf-8')
-        self.addCleanup(setattr, settings, 'config', deepcopy(settings.config))
-        self.enterContext(patch.object(settings, 'CONFIG_PATH', str(self.path)))
-        self.enterContext(patch.object(settings, 'WINDOW_LAYOUTS', deepcopy(layouts)))
-        self.enterContext(patch.object(settings, 'CURRENT_LAYOUT', '甲'))
+        self.store = settings.create_file_store(str(self.path), default_config_path=str(self.path))
         self.enterContext(patch('ui.dialogs.layout_editor_dialog.list_visible_window_titles', return_value=['Game', 'Other']))
-        self.editor = LayoutEditorDialog(initial_layout_name='乙')
+        self.editor = LayoutEditorDialog(initial_layout_name='乙', config_store=self.store)
         self.enterContext(patch.object(self.editor, '_send_app_windows_to_bottom'))
         self.enterContext(patch.object(self.editor, '_restore_app_windows_after_capture'))
 
@@ -111,7 +110,7 @@ class LayoutDraftTests(unittest.TestCase):
         self.change_hand()
         self.editor._save_layout()
         with patch('ui.dialogs.layout_editor_dialog.capture_window_by_title') as capture:
-            reopened = LayoutEditorDialog(initial_layout_name='乙')
+            reopened = LayoutEditorDialog(initial_layout_name='乙', config_store=self.store)
             self.addCleanup(self.dispose_editor, reopened)
             capture.assert_not_called()
         self.assertEqual(reopened.canvas.image_size, (1000, 600))
@@ -183,7 +182,7 @@ class LayoutDraftTests(unittest.TestCase):
 
     def test_manual_editor_refuses_to_overwrite_auto_layout_with_same_name(self) -> None:
         """手动布局保存时禁止跨模式覆盖已存在的同名自动布局。"""
-        settings.WINDOW_LAYOUTS['自动甲'] = {'mode': 'auto', 'window_title': 'Game', 'layout': {}}
+        self.store.save_window_layout('自动甲', 'Game', {}, set_current=False, mode='auto')
         self.capture()
         self.editor.edit_layout_name.setText('自动甲')
         with patch('ui.dialogs.layout_editor_dialog.save_layout') as save, \
@@ -191,55 +190,55 @@ class LayoutDraftTests(unittest.TestCase):
             self.editor._save_layout()
         save.assert_not_called()
         warning.assert_called_once()
-        self.assertEqual(settings.WINDOW_LAYOUTS['自动甲']['mode'], 'auto')
+        self.assertEqual(self.store.current.window_layouts['自动甲']['mode'], 'auto')
 
     def test_multiple_captures_keep_fifo_and_preserve_boxes_when_switching(self) -> None:
         """同窗多次截图保留最新上限张数，左右切换参考图时框选完整保留并叠加显示。"""
-        with patch.object(settings, 'LAYOUT_REFERENCE_LIMIT', 5):
-            colors = [(10, 0, 0), (20, 0, 0), (30, 0, 0), (40, 0, 0), (50, 0, 0), (60, 0, 0)]
-            for idx, color in enumerate(colors):
-                with patch(
-                    'ui.dialogs.layout_editor_dialog.capture_window_by_title',
-                    return_value=Image.new('RGB', (1000, 600), color),
-                ):
-                    self.editor._capture_window()
-                if idx == 0:
-                    self.change_hand()
+        self.store.update_setting('layout_reference_limit', 5)
+        colors = [(10, 0, 0), (20, 0, 0), (30, 0, 0), (40, 0, 0), (50, 0, 0), (60, 0, 0)]
+        for idx, color in enumerate(colors):
+            with patch(
+                'ui.dialogs.layout_editor_dialog.capture_window_by_title',
+                return_value=Image.new('RGB', (1000, 600), color),
+            ):
+                self.editor._capture_window()
+            if idx == 0:
+                self.change_hand()
 
-            self.assertEqual(len(self.editor._reference_images), 5)
-            self.assertEqual(self.editor.lbl_reference_counter.text(), '参考图 5 / 5')
-            self.assertFalse(self.editor.btn_next_reference.isEnabled())
-            self.assertTrue(self.editor.btn_prev_reference.isEnabled())
-            assert self.editor._captured_image is not None
-            self.assertEqual(self.editor._captured_image.getpixel((0, 0)), (60, 0, 0))
-            self.assertEqual(self.editor.canvas.get_rects()['player_hand'], (50, 60, 400, 180))
+        self.assertEqual(len(self.editor._reference_images), 5)
+        self.assertEqual(self.editor.lbl_reference_counter.text(), '参考图 5 / 5')
+        self.assertFalse(self.editor.btn_next_reference.isEnabled())
+        self.assertTrue(self.editor.btn_prev_reference.isEnabled())
+        assert self.editor._captured_image is not None
+        self.assertEqual(self.editor._captured_image.getpixel((0, 0)), (60, 0, 0))
+        self.assertEqual(self.editor.canvas.get_rects()['player_hand'], (50, 60, 400, 180))
 
-            # 向前切换到第 1 张（原第 2 次截图，最早一次已被 FIFO 淘汰），框选区域不清除
-            for _ in range(4):
-                self.editor.btn_prev_reference.click()
-            self.assertEqual(self.editor.lbl_reference_counter.text(), '参考图 1 / 5')
-            self.assertFalse(self.editor.btn_prev_reference.isEnabled())
-            self.assertTrue(self.editor.btn_next_reference.isEnabled())
-            self.assertEqual(self.editor._captured_image.getpixel((0, 0)), (20, 0, 0))
-            self.assertEqual(self.editor.canvas.get_rects()['player_hand'], (50, 60, 400, 180))
+        # 向前切换到第 1 张（原第 2 次截图，最早一次已被 FIFO 淘汰），框选区域不清除
+        for _ in range(4):
+            self.editor.btn_prev_reference.click()
+        self.assertEqual(self.editor.lbl_reference_counter.text(), '参考图 1 / 5')
+        self.assertFalse(self.editor.btn_prev_reference.isEnabled())
+        self.assertTrue(self.editor.btn_next_reference.isEnabled())
+        self.assertEqual(self.editor._captured_image.getpixel((0, 0)), (20, 0, 0))
+        self.assertEqual(self.editor.canvas.get_rects()['player_hand'], (50, 60, 400, 180))
 
-            # 保存后重新打开编辑器，保留的 5 张图全部可切换且五区齐全
-            self.editor._save_layout()
-            with patch('ui.dialogs.layout_editor_dialog.capture_window_by_title') as capture:
-                reopened = LayoutEditorDialog(initial_layout_name='乙')
-                self.addCleanup(self.dispose_editor, reopened)
-                capture.assert_not_called()
-            self.assertEqual(len(reopened._reference_images), 5)
-            self.assertEqual(reopened.lbl_reference_counter.text(), '参考图 5 / 5')
-            reopened.btn_prev_reference.click()
-            self.assertEqual(reopened.lbl_reference_counter.text(), '参考图 4 / 5')
-            self.assertEqual(reopened.canvas.get_rects()['player_hand'], (50, 60, 400, 180))
+        # 保存后重新打开编辑器，保留的 5 张图全部可切换且五区齐全
+        self.editor._save_layout()
+        with patch('ui.dialogs.layout_editor_dialog.capture_window_by_title') as capture:
+            reopened = LayoutEditorDialog(initial_layout_name='乙', config_store=self.store)
+            self.addCleanup(self.dispose_editor, reopened)
+            capture.assert_not_called()
+        self.assertEqual(len(reopened._reference_images), 5)
+        self.assertEqual(reopened.lbl_reference_counter.text(), '参考图 5 / 5')
+        reopened.btn_prev_reference.click()
+        self.assertEqual(reopened.lbl_reference_counter.text(), '参考图 4 / 5')
+        self.assertEqual(reopened.canvas.get_rects()['player_hand'], (50, 60, 400, 180))
 
     def test_delete_current_reference_updates_navigation_cache_and_preserves_rects(self) -> None:
         """删除当前参考图保留已框选区域并同步磁盘缓存，删空后复位画布。"""
         from utils.layout_editor.reference_store import load_reference_images
         self.dispose_editor(self.editor)
-        self.editor = LayoutEditorDialog(initial_layout_name='乙')
+        self.editor = LayoutEditorDialog(initial_layout_name='乙', config_store=self.store)
         colors = [(10, 0, 0), (20, 0, 0), (30, 0, 0)]
         for color in colors:
             with patch(
@@ -259,7 +258,7 @@ class LayoutDraftTests(unittest.TestCase):
         self.assertEqual(self.editor.lbl_reference_counter.text(), '参考图 2 / 2')
         self.assertEqual(self.editor._captured_image.getpixel((0, 0)), (30, 0, 0))
         self.assertEqual(self.editor.canvas.get_rects()['player_hand'], (50, 60, 400, 180))
-        self.assertEqual(len(load_reference_images('乙', 'Game')), 2)
+        self.assertEqual(len(load_reference_images('乙', 'Game', config_store=self.store)), 2)
 
         # 连续删除剩余两张 -> 画布复位为空、按钮禁用、磁盘缓存清空
         self.editor.btn_delete_reference.click()
@@ -269,11 +268,11 @@ class LayoutDraftTests(unittest.TestCase):
         self.assertIsNone(self.editor._captured_image)
         self.assertFalse(self.editor.btn_delete_reference.isEnabled())
         self.assertFalse(self.editor.btn_save.isEnabled())
-        self.assertEqual(load_reference_images('乙', 'Game'), [])
+        self.assertEqual(load_reference_images('乙', 'Game', config_store=self.store), [])
 
     def test_new_layout_auto_captures_on_window_pick_and_prefills_default_regions(self) -> None:
         """新建布局选定窗口后自动截屏并预置默认五区，可直接微调保存。"""
-        new_editor = LayoutEditorDialog()
+        new_editor = LayoutEditorDialog(config_store=self.store)
         self.addCleanup(self.dispose_editor, new_editor)
         self.enterContext(patch.object(new_editor, '_send_app_windows_to_bottom'))
         self.enterContext(patch.object(new_editor, '_restore_app_windows_after_capture'))
