@@ -17,7 +17,6 @@ from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
     QComboBox,
-    QDoubleSpinBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -49,6 +48,8 @@ import config.settings as settings
 from config.version import APP_VERSION_TAG
 from ui.fluent_widgets import (
     BrandMarkWidget,
+    FluentComboBox,
+    FluentDoubleStepper,
     LayoutPresetCard,
     SegmentedControl,
     SettingsCard,
@@ -226,7 +227,7 @@ class LauncherWindow(QWidget):
         footer_layout.addWidget(self.switch_skip_footer)
 
         lbl_skip = QLabel("下次启动直接开始记牌（跳过此页）", self.footer_frame)
-        lbl_skip.setObjectName("SettingRowDesc")
+        lbl_skip.setObjectName("FooterSkipLabel")
         lbl_skip.setToolTip("仅在已创建有效布局时生效；若尚未新建布局，启动时仍会自动进入此页引导。")
         footer_layout.addWidget(lbl_skip)
         footer_layout.addStretch(1)
@@ -371,8 +372,8 @@ class LauncherWindow(QWidget):
             self.seg_general_trigger,
         )
 
-        self.combo_model = QComboBox(infer_card)
-        self.combo_model.setObjectName("FluentCombo")
+        self.combo_model = FluentComboBox(infer_card)
+        self.combo_model.setFixedWidth(132)
         self.combo_model.addItems(settings._scan_model_dirs())
         self.combo_model.currentIndexChanged.connect(self._owner.on_model_changed)
         infer_card.add_setting_row(
@@ -458,8 +459,8 @@ class LauncherWindow(QWidget):
         layout.setSpacing(16)
 
         tuning_card = SettingsCard("识别精度与节拍", page)
-        self.combo_confidence = QComboBox(tuning_card)
-        self.combo_confidence.setObjectName("FluentCombo")
+        self.combo_confidence = FluentComboBox(tuning_card)
+        self.combo_confidence.setFixedWidth(98)
         self.combo_confidence.addItems(list(CONFIDENCE_TEXT_OPTIONS))
         self.combo_confidence.currentIndexChanged.connect(self._owner.on_confidence_changed)
         tuning_card.add_setting_row(
@@ -468,8 +469,8 @@ class LauncherWindow(QWidget):
             self.combo_confidence,
         )
 
-        self.combo_interval = QComboBox(tuning_card)
-        self.combo_interval.setObjectName("FluentCombo")
+        self.combo_interval = FluentComboBox(tuning_card)
+        self.combo_interval.setFixedWidth(98)
         self.combo_interval.addItems(list(INTERVAL_TEXT_OPTIONS))
         self.combo_interval.currentIndexChanged.connect(self._owner.on_interval_changed)
         tuning_card.add_setting_row(
@@ -478,8 +479,8 @@ class LauncherWindow(QWidget):
             self.combo_interval,
         )
 
-        self.combo_reset_time = QComboBox(tuning_card)
-        self.combo_reset_time.setObjectName("FluentCombo")
+        self.combo_reset_time = FluentComboBox(tuning_card)
+        self.combo_reset_time.setFixedWidth(98)
         self.combo_reset_time.addItems(list(RESET_TIME_TEXT_OPTIONS))
         self.combo_reset_time.currentIndexChanged.connect(self._owner.on_reset_time_changed)
         tuning_card.add_setting_row(
@@ -488,8 +489,8 @@ class LauncherWindow(QWidget):
             self.combo_reset_time,
         )
 
-        self.combo_frame_length = QComboBox(tuning_card)
-        self.combo_frame_length.setObjectName("FluentCombo")
+        self.combo_frame_length = FluentComboBox(tuning_card)
+        self.combo_frame_length.setFixedWidth(98)
         self.combo_frame_length.addItems(list(FRAME_LENGTH_TEXT_OPTIONS))
         self.combo_frame_length.currentIndexChanged.connect(self._owner.on_frame_length_changed)
         tuning_card.add_setting_row(
@@ -508,8 +509,8 @@ class LauncherWindow(QWidget):
             self.switch_preview,
         )
 
-        self.combo_ref_limit = QComboBox(diag_card)
-        self.combo_ref_limit.setObjectName("FluentCombo")
+        self.combo_ref_limit = FluentComboBox(diag_card)
+        self.combo_ref_limit.setFixedWidth(98)
         self.combo_ref_limit.addItems(list(LAYOUT_REFERENCE_LIMIT_TEXT_OPTIONS))
         self.combo_ref_limit.currentIndexChanged.connect(self._owner.on_layout_reference_limit_changed)
         diag_card.add_setting_row(
@@ -534,26 +535,21 @@ class LauncherWindow(QWidget):
             self.switch_diagnostics,
         )
 
-        self.spin_diag_disk = QDoubleSpinBox(diag_card)
-        self.spin_diag_disk.setObjectName("FluentSpin")
-        self.spin_diag_disk.setFixedWidth(128)
-        self.spin_diag_disk.setRange(0.1, 1024.0)
-        self.spin_diag_disk.setDecimals(2)
-        self.spin_diag_disk.setSingleStep(0.5)
-        self.spin_diag_disk.setSuffix(" GiB")
-        self.spin_diag_disk.setKeyboardTracking(False)
+        self.spin_diag_disk = FluentDoubleStepper(
+            minimum=0.1,
+            maximum=1024.0,
+            decimals=2,
+            step=0.5,
+            suffix=" GiB",
+            parent=diag_card,
+        )
+        self.spin_diag_disk.setFixedWidth(148)
         self.spin_diag_disk.editingFinished.connect(self._on_diag_disk_edited)
         diag_card.add_setting_row(
             "诊断磁盘上限",
             "诊断文件总额度（0.1～1024 GiB），超额自动清理已结束旧局",
             self.spin_diag_disk,
         )
-
-        self.lbl_diag_status = QLabel("完整诊断：未开启", diag_card)
-        self.lbl_diag_status.setObjectName("SettingRowDesc")
-        self.lbl_diag_status.setWordWrap(True)
-        self.lbl_diag_status.setContentsMargins(0, 8, 0, 2)
-        diag_card.add_body_widget(self.lbl_diag_status)
         layout.addWidget(diag_card)
 
         layout.addStretch(1)
@@ -569,12 +565,7 @@ class LauncherWindow(QWidget):
         card = SettingsCard("", page)
         card_body = QVBoxLayout()
         card_body.setContentsMargins(10, 8, 10, 8)
-        card_body.setSpacing(10)
-
-        note = QLabel("微信 / 支付宝扫码赞赏，感谢你对 Han 记牌器持续开发的鼓励与支持！", card)
-        note.setObjectName("SettingRowDesc")
-        note.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        card_body.addWidget(note)
+        card_body.setSpacing(0)
 
         image_path = os.path.join(settings.RESOURCE_DIR, "images", "QR.png")
         pixmap = QPixmap(image_path)
@@ -906,25 +897,12 @@ class LauncherWindow(QWidget):
             self.btn_restart_worker.show()
 
     def set_diagnostic_status(self, status: dict[str, object]) -> None:
-        """刷新高级页中的实时诊断运行摘要。
+        """保留诊断状态接口兼容，不在高级页底部展示额外状态文字行。
 
         Args:
             status: 推理进程回传的诊断纯数据状态字典。
         """
-        names = {
-            "off": "未开启",
-            "starting": "正在准备",
-            "recording": "正在记录",
-            "backpressure": "暂缓采样（队列回落后自动恢复）",
-            "stopping": "正在收尾",
-            "paused": "已暂停（请关闭后重新开启）",
-        }
-        text = "完整诊断：" + names.get(str(status.get("state")), "未开启")
-        if status.get("state") in ("starting", "recording", "backpressure", "paused"):
-            text += f" · 已保存 {status.get('saved_frames', 0)} 帧 · 待写 {status.get('pending_frames', 0)} 帧"
-            text += f" · 跳过 {status.get('dropped_frames', 0)} 帧"
-        detail = str(status.get("reason") or status.get("daily_log_error") or "")
-        self.lbl_diag_status.setText(text + (f"\n{detail}" if detail else ""))
+        _ = status
 
     def refresh_layout_list(self, selected_name: str | None = None) -> None:
         """兼容协调器刷新接口：重建首页布局卡片并同步手动检测方式可用性。
@@ -989,10 +967,7 @@ class LauncherWindow(QWidget):
             bool(owner.settings_controller.value_for_display("full_diagnostics", settings.FULL_DIAGNOSTICS))
         )
 
-        self.spin_diag_disk.blockSignals(True)
-        self.spin_diag_disk.setValue(float(settings.DIAGNOSTIC_DISK_GIB))
-        self.spin_diag_disk.blockSignals(False)
-        self.set_diagnostic_status(owner._diagnostic_status)
+        self.spin_diag_disk.set_value_silently(float(settings.DIAGNOSTIC_DISK_GIB))
         self.update_worker_status(owner.worker.state, owner.worker.is_loading_model)
 
     @staticmethod

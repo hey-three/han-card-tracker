@@ -21,8 +21,11 @@ from PySide6.QtGui import (
     QPen,
 )
 from PySide6.QtWidgets import (
+    QAbstractSpinBox,
     QApplication,
     QButtonGroup,
+    QComboBox,
+    QDoubleSpinBox,
     QFrame,
     QHBoxLayout,
     QLabel,
@@ -258,6 +261,11 @@ def build_launcher_stylesheet(tokens: ThemeTokens) -> str:
         font-weight: 500;
         color: {t.text_primary};
     }}
+    QLabel#FooterSkipLabel {{
+        font-size: 14px;
+        font-weight: 500;
+        color: {t.text_primary};
+    }}
     QLabel#SettingRowDesc {{
         font-size: 12px;
         color: {t.text_muted};
@@ -391,9 +399,9 @@ def build_launcher_stylesheet(tokens: ThemeTokens) -> str:
         color: {t.text_primary};
         border: 1px solid {t.border_strong};
         border-radius: 8px;
-        padding: 5px 28px 5px 12px;
+        padding: 4px 24px 4px 10px;
         min-height: 24px;
-        min-width: 118px;
+        min-width: 64px;
         font-size: 13px;
     }}
     QComboBox#FluentCombo:hover {{
@@ -401,19 +409,43 @@ def build_launcher_stylesheet(tokens: ThemeTokens) -> str:
     }}
     QComboBox#FluentCombo::drop-down {{
         border: none;
-        width: 24px;
+        width: 22px;
     }}
-    QDoubleSpinBox#FluentSpin {{
+    QComboBox#FluentCombo::down-arrow {{
+        image: none;
+        width: 0px;
+        height: 0px;
+    }}
+    QFrame#FluentStepper {{
         background-color: {t.card_bg};
-        color: {t.text_primary};
         border: 1px solid {t.border_strong};
         border-radius: 8px;
-        padding: 5px 10px;
-        min-height: 24px;
+    }}
+    QFrame#FluentStepper:hover {{
+        border-color: {t.accent};
+    }}
+    QDoubleSpinBox#FluentStepperSpin {{
+        background-color: transparent;
+        color: {t.text_primary};
+        border: none;
+        padding: 3px 4px;
         font-size: 13px;
     }}
-    QDoubleSpinBox#FluentSpin:hover {{
-        border-color: {t.accent};
+    QToolButton#FluentStepperBtn {{
+        background-color: {t.subtle_bg};
+        color: {t.text_primary};
+        border: none;
+        border-radius: 5px;
+        font-size: 15px;
+        font-weight: 700;
+    }}
+    QToolButton#FluentStepperBtn:hover {{
+        background-color: {t.accent_soft_bg};
+        color: {t.accent};
+    }}
+    QToolButton#FluentStepperBtn:pressed {{
+        background-color: {t.accent};
+        color: #FFFFFF;
     }}
     QFrame#SidebarStatusCard {{
         background-color: {t.card_bg};
@@ -866,3 +898,138 @@ class LayoutPresetCard(QFrame):
         if event.button() == Qt.MouseButton.LeftButton:
             self.selected.emit(self.layout_name)
         super().mousePressEvent(event)
+
+
+class FluentComboBox(QComboBox):
+    """自绘矢量下拉箭头的现代下拉框，避免不同 Windows 主题丢失默认下拉箭头。"""
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        """初始化下拉框并设置统一对象名。
+
+        Args:
+            parent: 可选父控件。
+        """
+        super().__init__(parent)
+        self.setObjectName("FluentCombo")
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def paintEvent(self, event) -> None:
+        """先绘制标准样式，再在右侧自绘清晰抗锯齿下拉箭头。
+
+        Args:
+            event: Qt 绘制事件。
+        """
+        super().paintEvent(event)
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        tokens = resolve_theme_tokens(self)
+        color = QColor(tokens.text_secondary if self.isEnabled() else tokens.text_muted)
+        pen = QPen(color, 1.6, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        cx = self.width() - 13.0
+        cy = self.height() / 2.0
+        painter.drawLine(int(cx - 3.5), int(cy - 1.5), int(cx), int(cy + 2.0))
+        painter.drawLine(int(cx), int(cy + 2.0), int(cx + 3.5), int(cy - 1.5))
+        painter.end()
+
+
+class FluentDoubleStepper(QFrame):
+    """自带清晰减/加按钮的现代浮点步进控件，不依赖 Windows 原生 SpinBox 箭头贴图。
+
+    Attributes:
+        editingFinished: 手动输入完成或点击减/加按钮后发射。
+    """
+
+    editingFinished = Signal()
+
+    def __init__(
+        self,
+        *,
+        minimum: float = 0.1,
+        maximum: float = 1024.0,
+        decimals: int = 2,
+        step: float = 0.5,
+        suffix: str = "",
+        parent: QWidget | None = None,
+    ) -> None:
+        """构造无原生箭头依赖的复合步进输入控件。
+
+        Args:
+            minimum: 允许最小值。
+            maximum: 允许最大值。
+            decimals: 小数位数。
+            step: 每次点击减/加按钮的步进值。
+            suffix: 数值后缀（如 ``" GiB"``）。
+            parent: 可选父控件。
+        """
+        super().__init__(parent)
+        self.setObjectName("FluentStepper")
+        self.setFixedHeight(32)
+
+        layout = QHBoxLayout(self)
+        layout.setContentsMargins(3, 3, 3, 3)
+        layout.setSpacing(2)
+
+        self.btn_minus = QToolButton(self)
+        self.btn_minus.setObjectName("FluentStepperBtn")
+        self.btn_minus.setText("−")
+        self.btn_minus.setFixedSize(26, 24)
+        self.btn_minus.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_minus.setToolTip("减小")
+        self.btn_minus.clicked.connect(self._step_down)
+
+        self.spin = QDoubleSpinBox(self)
+        self.spin.setObjectName("FluentStepperSpin")
+        self.spin.setButtonSymbols(QAbstractSpinBox.ButtonSymbols.NoButtons)
+        self.spin.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.spin.setRange(minimum, maximum)
+        self.spin.setDecimals(decimals)
+        self.spin.setSingleStep(step)
+        self.spin.setSuffix(suffix)
+        self.spin.setKeyboardTracking(False)
+        self.spin.setMinimumWidth(82)
+        self.spin.editingFinished.connect(self.editingFinished.emit)
+
+        self.btn_plus = QToolButton(self)
+        self.btn_plus.setObjectName("FluentStepperBtn")
+        self.btn_plus.setText("+")
+        self.btn_plus.setFixedSize(26, 24)
+        self.btn_plus.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_plus.setToolTip("增大")
+        self.btn_plus.clicked.connect(self._step_up)
+
+        layout.addWidget(self.btn_minus)
+        layout.addWidget(self.spin, 1)
+        layout.addWidget(self.btn_plus)
+
+    def _step_down(self) -> None:
+        """减小一个步长并立即提交。"""
+        self.spin.stepDown()
+        self.editingFinished.emit()
+
+    def _step_up(self) -> None:
+        """增大一个步长并立即提交。"""
+        self.spin.stepUp()
+        self.editingFinished.emit()
+
+    def value(self) -> float:
+        """返回当前浮点数值。"""
+        return float(self.spin.value())
+
+    def setValue(self, value: float) -> None:
+        """设置当前浮点数值。
+
+        Args:
+            value: 目标数值。
+        """
+        self.spin.setValue(value)
+
+    def set_value_silently(self, value: float) -> None:
+        """静默回显数值，不触发提交信号。
+
+        Args:
+            value: 目标数值。
+        """
+        self.spin.blockSignals(True)
+        self.spin.setValue(value)
+        self.spin.blockSignals(False)

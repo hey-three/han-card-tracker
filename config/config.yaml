@@ -157,7 +157,7 @@ yolo_to_card_mapping:
 show_layout_status: true
 packed_inference: true
 full_diagnostics: false
-diagnostic_disk_gib: 10.1
+diagnostic_disk_gib: 10.6
 panel_arrangement: horizontal
 last_layouts:
   manual: JJ斗地主
