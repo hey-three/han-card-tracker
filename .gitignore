@@ -26,3 +26,4 @@ games_images/
 # 模型同目录的导出校验信息与短期工作区
 /yolo/weights/**/*.meta.json
 /yolo/weights/**/.model-export-*/
+/yolo
