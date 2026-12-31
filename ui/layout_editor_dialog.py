@@ -25,7 +25,14 @@ from PySide6.QtWidgets import (
 
 from config import settings
 
-from utils.layout_editor.coord import REGION_KEYS, denormalize_rect, normalize_layout, normalize_rect, sanitize_pixel_rect
+from utils.layout_editor.coord import (
+    DEFAULT_MANUAL_LAYOUT_TEMPLATE,
+    REGION_KEYS,
+    denormalize_rect,
+    normalize_layout,
+    normalize_rect,
+    sanitize_pixel_rect,
+)
 from utils.layout_editor.service import (
     capture_window_by_title,
     get_layout_config,
@@ -302,7 +309,12 @@ class LayoutEditorDialog(QDialog):
         root = QVBoxLayout(self)
         root.setContentsMargins(18, 18, 18, 18)
         root.setSpacing(14)
-        instruction = QLabel('编辑已有布局会载入已保存的参考图与五区。同一窗口多次截图会保留最新多张，可左右切换核对框选区域。')
+        hint_text = (
+            '编辑已有布局会载入已保存的参考图与五区。同一窗口多次截图会保留最新多张，可左右切换核对框选区域。'
+            if initial_layout_name
+            else '选择目标窗口后会自动截取画面并预置默认五区，不合适直接拖动调整即可；同一窗口多次截图可左右切换核对。'
+        )
+        instruction = QLabel(hint_text)
         instruction.setObjectName('LayoutEditorHint')
         instruction.setWordWrap(True)
         root.addWidget(instruction)
@@ -423,6 +435,7 @@ class LayoutEditorDialog(QDialog):
         self._reload_window_titles()
         if initial_layout_name:
             self._try_prefill_from_existing(initial_layout_name)
+        self.combo_window_title.activated.connect(self._on_window_activated)
         self.combo_window_title.currentTextChanged.connect(self._on_target_changed)
         self.edit_layout_name.textEdited.connect(self._mark_name_changed)
         self._on_region_changed(self.combo_region.currentIndex())
@@ -466,6 +479,34 @@ class LayoutEditorDialog(QDialog):
                         self._set_reference_images(images, title, cfg[1] if isinstance(cfg[1], dict) else {})
                 except (OSError, ValueError) as exc:
                     self._reference_warning = f'参考图无法读取，请重新截图：{exc}'
+
+    def _on_window_activated(self, _index: int) -> None:
+        """新建布局时用户选定目标窗口后自动截取一张画面。
+
+        Args:
+            _index: 窗口下拉框选中的索引。
+        """
+        if self._editing_layout_name is not None:
+            return
+        if self.combo_window_title.currentText().strip():
+            self._capture_window()
+
+    @staticmethod
+    def _default_new_layout_regions() -> dict[str, tuple[float, float, float, float]]:
+        """返回新建布局自动预置的五区模板，优先沿用当前活动的手动布局。
+
+        Returns:
+            包含五个归一化区域的字典。
+        """
+        current = settings.WINDOW_LAYOUTS.get(settings.CURRENT_LAYOUT or '')
+        if isinstance(current, dict) and current.get('mode', 'manual') == 'manual':
+            regions = current.get('layout')
+            if isinstance(regions, dict) and all(
+                key in regions and isinstance(regions[key], (tuple, list)) and len(regions[key]) == 4
+                for key in REGION_KEYS
+            ):
+                return {key: tuple(float(v) for v in regions[key]) for key in REGION_KEYS}
+        return dict(DEFAULT_MANUAL_LAYOUT_TEMPLATE)
 
     def _on_target_changed(self, title: str) -> None:
         """目标切换后禁止将上一窗口截图误存到新标题。
@@ -699,7 +740,9 @@ class LayoutEditorDialog(QDialog):
             normalized = dict(self._draft_normalized)
         else:
             normalized = {}
-            if self._captured_image is None:
+            if self._editing_layout_name is None:
+                normalized = self._default_new_layout_regions()
+            elif self._captured_image is None:
                 cfg = get_layout_config(self._editing_layout_name or '')
                 if cfg and cfg[0] == window_title and isinstance(cfg[1], dict):
                     normalized = dict(cfg[1])

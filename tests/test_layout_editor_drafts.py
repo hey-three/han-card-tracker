@@ -270,3 +270,20 @@ class LayoutDraftTests(unittest.TestCase):
         self.assertFalse(self.editor.btn_delete_reference.isEnabled())
         self.assertFalse(self.editor.btn_save.isEnabled())
         self.assertEqual(load_reference_images('乙', 'Game'), [])
+
+    def test_new_layout_auto_captures_on_window_pick_and_prefills_default_regions(self) -> None:
+        """新建布局选定窗口后自动截屏并预置默认五区，可直接微调保存。"""
+        new_editor = LayoutEditorDialog()
+        self.addCleanup(self.dispose_editor, new_editor)
+        self.enterContext(patch.object(new_editor, '_send_app_windows_to_bottom'))
+        self.enterContext(patch.object(new_editor, '_restore_app_windows_after_capture'))
+        self.assertIsNone(new_editor._captured_image)
+        with patch(
+            'ui.layout_editor_dialog.capture_window_by_title',
+            return_value=Image.new('RGB', (1000, 600), (40, 80, 120)),
+        ) as capture:
+            new_editor.combo_window_title.activated.emit(0)
+        capture.assert_called_once_with('Game')
+        self.assertIsNotNone(new_editor._captured_image)
+        self.assertEqual(len(new_editor.canvas.get_rects()), 5)
+        self.assertTrue(new_editor.btn_save.isEnabled())

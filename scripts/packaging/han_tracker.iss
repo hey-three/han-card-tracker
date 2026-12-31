@@ -1,4 +1,4 @@
-; Han记牌器 Windows 安装向导脚本（Inno Setup 6）
+﻿; Han记牌器 Windows 安装向导脚本（Inno Setup 6）
 ; 由 scripts/build_release.py 调用 ISCC.exe 传入以下预处理器宏：
 ;   AppVersion     - 如 0.5.2
 ;   AppVersionTag  - 如 v0.5.2

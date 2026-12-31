@@ -1,19 +1,20 @@
-.idea/ 
-__pycache__/ 
-*.pyc 
+# IDE 与 Python 字节码缓存
+.idea/
+__pycache__/
+*.pyc
 
-# Local validation artifacts
+# 本地测试临时文件、类型检查、打包产物与虚拟环境
 tests/.tmp/
 .mypy_cache/
 /artifacts/
 /.venv/
 /Ultralytics/
 
-# Local editor settings and captured game images
+# 本地编辑器配置与游戏截图素材
 .vscode/
 games_images/
 
-# User-provided local reference screenshots
+# 用户本地参考截图临时目录
 /tmp/
 
 # 本机诊断证据与轮转日志
@@ -23,7 +24,7 @@ games_images/
 # 本机布局编辑参考图，不随源码上传
 /config/layout_previews/
 
-# 模型同目录的导出校验信息与短期工作区
+# 模型同目录的导出校验信息、短期工作区及本地权重目录
 /yolo/weights/**/*.meta.json
 /yolo/weights/**/.model-export-*/
 /yolo

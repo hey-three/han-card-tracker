@@ -1,4 +1,4 @@
-; 简体中文语言配置（供 Inno Setup 6 使用，UTF-8 with BOM）
+﻿; 简体中文语言配置（供 Inno Setup 6 使用，UTF-8 with BOM）
 
 [LangOptions]
 LanguageName=简体中文

@@ -582,8 +582,8 @@ class SettingsDialog(QDialog):
         self.layout_mode_group.addButton(self.btn_layout_auto, 0)
         self.layout_mode_group.addButton(self.btn_layout_manual, 1)
         self.layout_mode_group.idClicked.connect(self._on_layout_mode_clicked)
-        mode_row.addWidget(self.btn_layout_auto)
         mode_row.addWidget(self.btn_layout_manual)
+        mode_row.addWidget(self.btn_layout_auto)
         mode_row.addStretch(1)
         parent_layout.addLayout(mode_row)
 

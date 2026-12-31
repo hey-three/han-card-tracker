@@ -56,10 +56,12 @@ def prepare_inputs(directory: Path) -> list[dict[str, object]]:
     shutil.copy2(ROOT/'images/QR.png', directory/'images/QR.png')
     shutil.copy2(ROOT/'ui/ui.qss', directory/'ui/ui.qss')
     shutil.copy2(ROOT/'config/games/doudizhu.yaml', directory/'config/games/doudizhu.yaml')
+    from utils.layout_editor.coord import DEFAULT_MANUAL_LAYOUT_TEMPLATE
+    default_manual = {k: list(v) for k, v in DEFAULT_MANUAL_LAYOUT_TEMPLATE.items()}
     config = {'device_choice': 'cpu', 'yolo_model_name': models[0].parent.name,
-              'current_layout': '请新建游戏布局', 'last_layouts': {'auto': '请新建游戏布局'},
-              'window_layouts': {'请新建游戏布局': {'mode': 'auto', 'layout': {},
-                                                  'window_title': '请在设置中选择游戏窗口'}},
+              'current_layout': '默认手动布局', 'last_layouts': {'manual': '默认手动布局'},
+              'window_layouts': {'默认手动布局': {'mode': 'manual', 'layout': default_manual,
+                                              'window_title': '请在设置中选择游戏窗口'}},
               'always_on_top': True, 'panel_arrangement': 'horizontal',
               'yolo_confidence_threshold': 0.55, 'packed_inference': True,
               'frame_length': 3, 'detect_interval_sec': .25,
@@ -186,8 +188,12 @@ def build_installer(bundle: Path, version: str, flavor: str, iscc: Path | None =
     """
     compiler = find_iscc(iscc)
     iss_path = ROOT/'scripts/packaging/han_tracker.iss'
+    isl_path = ROOT/'scripts/packaging/ChineseSimplified.isl'
     if not iss_path.is_file():
         raise FileNotFoundError(f'缺少 Inno Setup 脚本: {iss_path}')
+    for script_file in (iss_path, isl_path):
+        if script_file.is_file() and not script_file.read_bytes().startswith(b'\xef\xbb\xbf'):
+            raise ValueError(f'Inno Setup 中文脚本必须使用 UTF-8 BOM 编码以防乱码: {script_file}')
     _sync_bundle_docs_and_metadata(bundle, flavor)
     files = _collect_release_files(bundle)
     output_dir = bundle.parents[1]

@@ -71,6 +71,12 @@ class InstallerPackagingTests(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             build_release.find_iscc(self.temp_dir / "missing_iscc.exe")
 
+    def test_inno_setup_chinese_scripts_keep_utf8_bom(self) -> None:
+        """Inno Setup 中文脚本和语言文件必须带 UTF-8 BOM，避免安装界面乱码。"""
+        for rel in ("scripts/packaging/han_tracker.iss", "scripts/packaging/ChineseSimplified.isl"):
+            raw = (build_release.ROOT / rel).read_bytes()
+            self.assertTrue(raw.startswith(b"\xef\xbb\xbf"), f"{rel} 缺少 UTF-8 BOM")
+
     def test_prepare_inputs_writes_expected_default_release_config(self) -> None:
         """打包默认配置开启置顶、左右排列、置信度 0.55 与手动拼图检测。"""
         import yaml
@@ -81,6 +87,9 @@ class InstallerPackagingTests(unittest.TestCase):
         self.assertEqual(cfg["panel_arrangement"], "horizontal")
         self.assertAlmostEqual(cfg["yolo_confidence_threshold"], 0.55)
         self.assertTrue(cfg["packed_inference"])
+        default_name = cfg["current_layout"]
+        self.assertEqual(cfg["window_layouts"][default_name]["mode"], "manual")
+        self.assertEqual(len(cfg["window_layouts"][default_name]["layout"]), 5)
 
     def test_real_iscc_compiles_chinese_installer_when_installed(self) -> None:
         """本机装有 Inno Setup 6 时，真实编译 han_tracker.iss 与中文语言包生成 Setup.exe。"""

@@ -8,6 +8,15 @@ REGION_KEYS = [
     "landlord_cards",
 ]
 
+# 新建手动布局与打包默认布局使用的五区模板（归一化坐标，便于用户直接微调）
+DEFAULT_MANUAL_LAYOUT_TEMPLATE: dict[str, tuple[float, float, float, float]] = {
+    "player_hand": (0.1206, 0.6203, 0.9517, 0.7994),
+    "player_played": (0.2178, 0.4767, 0.8200, 0.5970),
+    "opponent_left": (0.1617, 0.2826, 0.4689, 0.4356),
+    "opponent_right": (0.4811, 0.2845, 0.7933, 0.4356),
+    "landlord_cards": (0.4372, 0.0345, 0.5672, 0.1530),
+}
+
 
 def clamp(value: float, low: float, high: float) -> float:
     return max(low, min(high, value))
