@@ -25,6 +25,7 @@ def run_controller_loop(
         snapshot: 主进程确认过的配置快照。
     """
     recorder: DiagnosticRecorder | None = None
+    controller = None
 
     def notify(status: dict[str, object]) -> None:
         """后台仅向队列发送纯数据，不能触碰Qt。
@@ -45,6 +46,7 @@ def run_controller_loop(
         recorder = DiagnosticRecorder(settings.BASE_DIR, notify)
         controller = GameController(layout_name)
         controller.attach_diagnostics(recorder)
+        controller.start_frame_buffer()
     except Exception:
         if recorder is not None:
             recorder.daily.write('startup_failed', error=traceback.format_exc())
@@ -98,4 +100,6 @@ def run_controller_loop(
                 notify(recorder.status())
 
     finally:
+        if controller is not None and hasattr(controller, 'stop_frame_buffer'):
+            controller.stop_frame_buffer()
         recorder.close()

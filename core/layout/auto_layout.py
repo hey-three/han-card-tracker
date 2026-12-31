@@ -261,14 +261,14 @@ class AutoLayoutAnalyzer:
         self._evidence_ttl = 0
 
     def wait_for_next_round(self, reason: str) -> None:
-        """在已确认底牌持续消失的局间边界清除几何，等待下次底牌出现。
+        """在局间边界清除几何，等待下一局开局；Tracker 已同步重置记牌器。
 
         Args:
-            reason: 本局结束原因，用于等待提示；旧牌数和历史由 Tracker 保留。
+            reason: 本局结束原因，用于等待提示。
         """
         self.reset()
         self._waiting_reason = reason
-        self.last_observation = LayoutObservation(message=f"自动布局：{reason}，保留上一局，等待新手牌")
+        self.last_observation = LayoutObservation(message=f"自动布局：{reason}，已重置，等待新手牌")
 
     @property
     def _table_top(self) -> float:

@@ -6,5 +6,5 @@
 
 from __future__ import annotations
 
-APP_VERSION: str = "0.5.2"
+APP_VERSION: str = "0.5.3"
 APP_VERSION_TAG: str = f"v{APP_VERSION}"

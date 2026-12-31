@@ -17,6 +17,7 @@ from core.vision.detection_filter import resolve_duplicate_detections
 
 if TYPE_CHECKING:
     from core.diagnostics import DiagnosticFrame
+    from core.vision.frame_buffer import PreparedFrame
 
 
 class Detector(Protocol):
@@ -265,4 +266,94 @@ class PackedPipeline:
         inference_ms += elapsed
         self.timings["model_calls"] += 1
         self.route = full_label if regions is None else "截图不可用"
+        return result, inference_ms
+
+    def detect_prepared(
+        self,
+        prepared: PreparedFrame,
+        detector: Detector,
+        full_label: str = '自动布局整图',
+        trace: DiagnosticFrame | None = None,
+        *,
+        joker_labels: Collection[str] = ('JOKER', 'joker'),
+        jack_labels: Collection[str] = ('J',),
+    ) -> tuple[object | None, float]:
+        """消费后台采集线程预先拼装好的独立帧并执行推理、还原与在线尺度更新。
+
+        Args:
+            prepared: 采集与拼图线程产出的只读帧快照。
+            detector: 当前单模型实例。
+            full_label: 整图模式下显示的路线名称。
+            trace: 可选的单帧诊断接收器。
+            joker_labels: 当前映射为大小王的类别名集合。
+            jack_labels: 当前映射为普通 J 的类别名集合。
+
+        Returns:
+            原图坐标的模型结果（拼图不可靠或异常时为 None）及模型调用耗时毫秒。
+        """
+        self.timings = {
+            "prepare_ms": prepared.prepare_ms,
+            "plan_ms": prepared.plan_ms,
+            "restore_ms": 0.0,
+            "model_calls": 0.0,
+        }
+        self.last_input = None
+        self.last_input_plan = None
+        inference_ms = 0.0
+
+        if prepared.packed_mode and prepared.image is not None and prepared.regions is not None:
+            region_count = len(prepared.regions)
+            self.timings["region_count"] = float(region_count)
+            self.timings.update(prepared.plan_metrics)
+            if prepared.prepare_error or prepared.packed_canvas is None or prepared.plan is None:
+                self.scale_profile.interrupt()
+                reason = prepared.prepare_error or "拼图准备无效"
+                self.route = f"手动 {region_count} 区拼图：{reason}，等待下一帧"
+                return None, inference_ms
+
+            call_pending = False
+            call_started = 0.0
+            reason = ""
+            try:
+                plan = prepared.plan
+                canvas = prepared.packed_canvas
+                self._plan = plan
+                self.timings["model_calls"] += 1
+                call_started, call_pending = perf_counter(), True
+                self.last_input = canvas
+                self.last_input_plan = plan
+                raw, elapsed = self._model_call(detector, canvas, True, trace, plan)
+                call_pending = False
+                inference_ms += elapsed
+                restore_start = perf_counter()
+                cards, reason = plan.restore(read_detections(raw))
+                if not reason and raw is not None and getattr(raw, 'boxes', None) is not None:
+                    result = detector.restore_result(raw, prepared.image, cards)
+                    if prepared.region_names:
+                        clean_cards, _ = resolve_duplicate_detections(
+                            cards, joker_labels=joker_labels, jack_labels=jack_labels,
+                        )
+                        self.scale_profile.observe(
+                            clean_cards, prepared.image.size, prepared.region_names, prepared.regions,
+                            joker_labels=joker_labels,
+                        )
+                    self.timings["restore_ms"] = (perf_counter() - restore_start) * 1000
+                    self.route = f"手动 {region_count} 区拼图 {plan.canvas_size[0]}×{plan.canvas_size[1]}"
+                    return result, inference_ms
+                reason = reason or "拼图输出无效"
+                self.timings["restore_ms"] = (perf_counter() - restore_start) * 1000
+            except (ValueError, RuntimeError) as exc:
+                if call_pending:
+                    inference_ms += (perf_counter() - call_started) * 1000
+                reason = f"拼图异常：{exc}"
+            self.scale_profile.interrupt()
+            self.route = f"手动 {region_count} 区拼图：{reason}，等待下一帧"
+            return None, inference_ms
+
+        self.last_input = prepared.image
+        self.last_input_plan = None
+        result, elapsed = self._model_call(detector, prepared.image, False, trace)
+        inference_ms += elapsed
+        self.timings["model_calls"] += 1
+        self.route = full_label if not prepared.packed_mode else "截图不可用"
         return result, inference_ms

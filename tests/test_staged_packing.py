@@ -28,11 +28,15 @@ class StagedPackingTests(unittest.TestCase):
         self.assertLess(REGION_SCALE_FACTORS["player_hand"], 1.)
 
     def test_opening_and_recording_regions_include_hand_for_round_end(self) -> None:
-        """开局只选底牌和手牌，记牌时同时观察手牌是否清空。"""
-        opening, _, _ = stage_regions(self.layout, False)
+        """仅底牌开局选底牌+手牌2区，仅手牌开局选单手牌1区；进入记牌统一4区（不再拼底牌）。"""
+        opening_bottom, _, _ = stage_regions(self.layout, False, hand_only=False)
+        opening_hand, _, _ = stage_regions(self.layout, False, hand_only=True)
         playing, _, _ = stage_regions(self.layout, True)
-        self.assertEqual(set(opening), {"landlord_cards", "player_hand"})
-        self.assertEqual(set(playing), {"landlord_cards", "player_hand", "opponent_left", "opponent_right", "player_played"})
+        playing_hand, _, _ = stage_regions(self.layout, True, hand_only=True)
+        self.assertEqual(set(opening_bottom), {"landlord_cards", "player_hand"})
+        self.assertEqual(set(opening_hand), {"player_hand"})
+        self.assertEqual(set(playing), {"player_hand", "opponent_left", "opponent_right", "player_played"})
+        self.assertEqual(set(playing_hand), {"player_hand", "opponent_left", "opponent_right", "player_played"})
 
     def test_rectangular_and_square_plans_cover_all_selected_pixels(self) -> None:
         """不同画布都完整覆盖所选框；画布选择不能靠丢像素节省空间。"""
@@ -60,17 +64,28 @@ class StagedPackingTests(unittest.TestCase):
                         self.assertAlmostEqual(actual, expected)
 
     def test_bottom_expected_card_height_exceeds_other_active_roles_after_packing(self) -> None:
-        """验证最终渲染尺寸中的实测牌角中位高度，不能只比整块裁片尺寸。"""
-        for recording in (False, True):
-            names, regions, scales = stage_regions(self.layout, recording)
-            plan = make_rect_plan((1284, 804), regions, scales)
-            heights = {}
-            for name, region in zip(names, regions):
-                base = _source_rects((1284, 804), [region])[0]
-                tiles = [t for t in plan.tiles if t.source[1] == base[1] and t.source[3] == base[3]
-                         and base[0] <= t.source[0] < t.source[2] <= base[2]]
-                heights[name] = MEASURED_CARD_HEIGHTS[name]*min(t.render_size[1]/(t.source[3]-t.source[1]) for t in tiles)
-            self.assertGreater(heights["landlord_cards"], max(v for k, v in heights.items() if k != "landlord_cards"))
+        """验证最终渲染尺寸中的实测牌角中位高度：开局2区底牌更大，记牌4区去掉底牌后其余四区均有效渲染。"""
+        names, regions, scales = stage_regions(self.layout, False)
+        plan = make_rect_plan((1284, 804), regions, scales)
+        heights = {}
+        for name, region in zip(names, regions):
+            base = _source_rects((1284, 804), [region])[0]
+            tiles = [t for t in plan.tiles if t.source[1] == base[1] and t.source[3] == base[3]
+                     and base[0] <= t.source[0] < t.source[2] <= base[2]]
+            heights[name] = MEASURED_CARD_HEIGHTS[name]*min(t.render_size[1]/(t.source[3]-t.source[1]) for t in tiles)
+        self.assertGreater(heights["landlord_cards"], max(v for k, v in heights.items() if k != "landlord_cards"))
+
+        # 记牌阶段 4 区（不含底牌）所有角色均获得正向渲染牌角高度
+        rec_names, rec_regions, rec_scales = stage_regions(self.layout, True)
+        self.assertNotIn("landlord_cards", rec_names)
+        rec_plan = make_rect_plan((1284, 804), rec_regions, rec_scales)
+        for name, region in zip(rec_names, rec_regions):
+            base = _source_rects((1284, 804), [region])[0]
+            tiles = [t for t in rec_plan.tiles if t.source[1] == base[1] and t.source[3] == base[3]
+                     and base[0] <= t.source[0] < t.source[2] <= base[2]]
+            self.assertTrue(tiles)
+            rendered = MEASURED_CARD_HEIGHTS[name]*min(t.render_size[1]/(t.source[3]-t.source[1]) for t in tiles)
+            self.assertGreater(rendered, 0.0)
 
     def test_bad_scale_and_canvas_parameters_are_rejected(self) -> None:
         """非法权重不能产生部分规划或隐藏丢区。"""

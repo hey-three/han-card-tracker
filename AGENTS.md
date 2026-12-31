@@ -23,7 +23,7 @@
 
 ## 4. 进程与协议硬约束
 
-- UI主进程、推理子进程独立；子进程不创建或操作Qt对象。Worker轮询20ms，UI仅在成功发送检测后置busy。
+- UI主进程、推理子进程独立；子进程不创建或操作Qt对象。Worker轮询20ms，UI仅在成功发送检测后置busy；若单轮耗时≥检测间隔，UI在`on_worker_finished`立即通过`QTimer.singleShot(0, request_one_update)`派发下一帧并重置节拍，避免空等整拍。推理子进程内由`core/vision/frame_buffer.py`的`AsyncFrameBuffer`起后台线程`HanCapturePacker`专职截图与拼图并写入容量为1的最新帧覆写槽（旧未消费帧直接丢弃覆写），推理主线程直接取最新预准备帧执行YOLO与业务更新，两线程流水线重叠；空闲超时后自动暂停后台抓帧并在下次请求自动唤醒。
 - Command(request_id,generation,name,payload)，None终止。reset/配置切换递增generation，旧结果丢弃。switch_layout必须携带完整标题与区域，不能只传名称。
 - ready/fatal负责启动，ok/error回执指定请求，finished只负责检测/故障结束，不能解锁其他设置请求。结果计数、历史和performance入队前复制。
 - Worker状态stopped→starting→ready，错误进入failed；恢复新建进程/队列、初始化牌局并保留用户暂停偏好。关闭回收轮询和队列，不等待向已死进程发送残留命令。
@@ -31,12 +31,12 @@
 
 ## 5. 记牌契约
 
-- 开局与稳定确认统一遵循设置FRAME_LENGTH（无硬编码两帧），并受配置opening_trigger/OPENING_TRIGGER（缺省bottom_only仅底牌，可选hand_only仅手牌；旧配置bottom_or_hand启动平滑兼容为hand_only）控制：bottom_only模式要求底牌区连续FRAME_LENGTH帧有任意牌（不比较牌面或张数）进HAS_STARTED，非空合法手牌连续FRAME_LENGTH帧一致后首扣进STARTED_RECORD_CARD（不限17/20张，空手牌不能通过，首扣后无17→20补扣）；hand_only模式不依赖底牌、不设17/20张门槛，只要非空合法手牌（总张数≤20）连续FRAME_LENGTH帧稳定即直接开局并扣除该手牌进STARTED_RECORD_CARD，且本局记牌期间若后续稳定合法手牌为已扣手牌的真超集（原已扣手牌为新稳定手牌的真子集，如345→345678910或叫地主17张升为地主20张，由core/games/doudizhu_rules.py#compute_hand_superset_diff判定），仅补扣新增差集并更新_initial_hand，绝不重复扣旧牌；子集或非超集手牌变化不扣牌。空/未知/暂停中断开局计数。
+- 开局与稳定确认统一遵循设置FRAME_LENGTH（无硬编码两帧），并受配置opening_trigger/OPENING_TRIGGER（缺省bottom_only仅底牌，可选hand_only仅手牌；旧配置bottom_or_hand启动平滑兼容为hand_only）控制：bottom_only模式要求底牌区连续FRAME_LENGTH帧有任意牌（不比较牌面或张数）进HAS_STARTED，且在WAIT_BEGIN底牌计数期间同步维护`frame_caches['player_hand']`滑窗；底牌达标当帧若最近FRAME_LENGTH帧非空合法手牌已一致，则同帧直接进STARTED_RECORD_CARD并首扣（若前两帧才稳定则下一帧凑满即首扣，不限17/20张，空手牌不能通过，首扣后无17→20补扣）；hand_only模式不依赖底牌、不设17/20张门槛，只要非空合法手牌（总张数≤20）连续FRAME_LENGTH帧稳定即直接开局并扣除该手牌进STARTED_RECORD_CARD，且本局记牌期间若后续稳定合法手牌为已扣手牌的真超集（原已扣手牌为新稳定手牌的真子集，如345→345678910或叫地主17张升为地主20张，由core/games/doudizhu_rules.py#compute_hand_superset_diff判定），仅补扣新增差集并更新_initial_hand，绝不重复扣旧牌；子集或非超集手牌变化不扣牌。空/未知/暂停中断开局计数。
 - remain_cards排除本家已确认初始手牌（hand_only含同局真超集增量补扣）及已确认的对手出牌。本家后续任何出牌只记历史，不按出牌反推或补扣初始手牌。底牌不另扣。has_found_empty需连续FRAME_LENGTH帧全空，维护连续两手相同牌的空区过渡；has_seen_empty_frame在出现至少1帧明确已知为空时立即置真（未知帧不置真），并与同牌重出独立解耦。出牌确认须通过斗地主合法牌型校验（总张数≤20，含四带二两单/两对、单顺/连对/飞机等，由core/games/doudizhu_rules.py#is_valid_doudizhu_play校验）；仅在自上一手以来从未出现任何明确空帧（has_seen_empty_frame为False）时，上一手的真子集视为边缘漏检闪烁不重复扣牌，超集补全仅更新原记录并补扣差集；一旦出现过至少1帧明确空帧，后续稳定新牌组不再走真子集/超集归并。
 - frame_caches只保留最新阈值帧；阈值变小时下一帧即可确认，变大需等足够帧。
 - 连续确认与已记录牌组比较使用Counter，比较牌点及张数而非排列；显示保持画面阅读顺序，先上行再下行、每行从左到右。自动布局as_boxes复用group_rows，不能再按类别名排序输出；手动布局按框左沿排序。空区过渡仍控制连续相同牌组的再次确认。
-- bottom_only模式下底牌区无牌但本家手牌区仍有牌时继续记牌，底牌和本家手牌都已知为空连续max(3,FRAME_LENGTH)帧且持续RESET_TIME秒才内部结束；hand_only模式下不依赖底牌存在性，本家手牌区已知为空连续max(3,FRAME_LENGTH)帧且持续RESET_TIME秒即内部结束（结束前当帧出牌仍先完成确认记录）。同帧模型复查只算一次。未知、截图失败、暂停/恢复中断累计。
-- begin_waiting保留remain_cards/show_cards，直至下一局按当前opening_trigger与FRAME_LENGTH确认开局才刷新。显式reset立即清空。不按某家零张或底牌牌面变化额外结束。
+- 进入STARTED_RECORD_CARD记牌阶段后，bottom_only与hand_only均不再依赖底牌区，统一按本家手牌区已知为空连续max(3,FRAME_LENGTH)帧且持续RESET_TIME秒内部结束（结束前当帧出牌仍先完成确认记录）；仅在HAS_STARTED尚未首扣阶段，bottom_only仍要求底牌和手牌均为空才结束。同帧模型复查只算一次。未知、截图失败、暂停/恢复中断累计。
+- begin_waiting立即调用reset()将remain_cards恢复整副54张并清空show_cards与_initial_hand，同时置awaiting_next_round=True等待下一局按当前opening_trigger与FRAME_LENGTH确认开局。显式reset亦立即清空。不按某家零张或底牌牌面变化额外结束。
 - 缺区域键是未知，有键空列表才是已知为空。未知清该区确认缓存、保留出牌与空帧历史；未观测区不能补成空区。
 
 ## 6. 布局、拼图与尺度
@@ -46,11 +46,11 @@
 - 自动几何initial是定位通知，Controller不得直接初始化扣牌。底牌不要求三张，也不作必需几何锚点；无底牌时允许凭至少2张稳定下部手牌先完成几何定位以支持仅手牌开局，且局部窄手牌后续扩充为更宽合法超集时同步扩展横向参照宽度（出牌减少不收缩）。中央翻牌不等于上方底牌到位。
 - 自动长宽比变化超过5%只重学几何，保留本局历史；未知/歧义暂停，不保证中途恢复或所有皮肤兼容。
 - 旧布局缺mode视manual。PACKED_INFERENCE/packed_inference是所有手动布局共用的布尔偏好，缺省true；自动不受影响，切手动原图/拼图不重扣牌。
-- 手动拼图WAIT_BEGIN/HAS_STARTED统一只拼底牌+手牌二区；进入STARTED_RECORD_CARD后持续拼五区。手动拼图全程仅执行拼图推理，不做同帧整图回退或原图复查；拼图异常时返回未知等待下一帧。
+- 手动拼图WAIT_BEGIN/HAS_STARTED阶段：bottom_only只拼底牌+手牌二区，hand_only仅拼手牌一区（不拼底牌）；进入STARTED_RECORD_CARD后两种模式均只拼手牌+三家出牌四区（去掉底牌以放大其余四区面积）。手动拼图全程仅执行拼图推理，不做同帧整图回退或原图复查；拼图异常时返回未知等待下一帧。
 - 用户框就是源边界，向内取整，只用1e-7像素误差容差；不向四周或下沿扩框，不为框外牌补救。内部保护重叠也只在原框内。
 - Tile.source_region区分人工边界与内部切口。落在图块灰缝中的伪框与紧贴内部切口线的残片直接忽略（由相邻重叠裁片里的完整画面负责识别），绝不整帧作废；人工边缘可接受但有完整副本时仍优先去重。按原位置/类别去重，不能按牌点去重。
 - core/vision/model_input.py在加载所选best.pt时读取同目录model_config.yaml，width/height为正的32倍数、resize:letterbox、rect:false；新增模型必须附带该文件，已有非法文件报错，仅缺文件旧模型兼容768×480画布。正式拼图使用所选模型的实际像素(W,H)，不是仅比例固定；config/packing_profile.py保留后备尺寸、阶段区域及INITIAL_REGION_SCALES。初值底牌1.652110、手牌0.703958、上下家约1、本家出牌0.836045；不在无底牌时试探放大。
-- core/packing/packing_scales.py复用当前检测框学习普通单牌高度，排除大小王长框。三帧最高/最低≤1.2确认，10%迟滞、权重0.25～8；测准底牌和参照后优先出牌、其次手牌，底牌目标多12%。未知/空区中断未确认测量。
+- core/packing/packing_scales.py复用当前检测框学习普通单牌高度，排除大小王长框。三帧最高/最低≤1.2确认，10%迟滞、权重0.25～8；当请求区域含底牌时须先测准底牌与参照，记牌四区不含底牌时只要测准参照（优先出牌、其次手牌）即可动态缩放，底牌目标多12%。未知/空区中断未确认测量。
 - 布局、截图尺寸、模型、显式重置和检测方式切换隔离学习，二区→四区保留参照。规划缓存只存几何和画布，每帧重新识别；不旋转、不拉伸裁片。make_square_plan是历史/对照接口，正式用加权make_rect_plan。
 
 ## 7. 配置、UI与资源
@@ -91,7 +91,7 @@
 
 ## 9. 验证与提交边界
 
-- 版本号单一真源为config/version.py（APP_VERSION/APP_VERSION_TAG，当前v0.5.2），采用标准三段语义化版本vMAJOR.MINOR.PATCH，供打包脚本与界面关于页共用；后续发布仅维护main分支与小写vX.Y.Z标签，不新建版本号分支。
+- 版本号单一真源为config/version.py（APP_VERSION/APP_VERSION_TAG，当前v0.5.3），采用标准三段语义化版本vMAJOR.MINOR.PATCH，供打包脚本与界面关于页共用；后续发布仅维护main分支与小写vX.Y.Z标签，不新建版本号分支。
 - Windows发布由scripts/build_release.py及scripts/packaging/han_tracker.spec生成，CPU与CPU/GPU必须使用不同PyTorch轮子。CPU运行钩子在导入配置前声明CPU_ONLY_BUILD，设备仅CPU且拒绝cuda；CPU/GPU保留两种选择。冻结入口先freeze_support再导入Qt并处理windowed空标准流。环境和产物均在artifacts/并忽略Git；发布使用独立默认配置，关闭诊断/预览并选原图，不复制个人配置/诊断/日志/模型机器缓存。需实际冻结EXE验证Qt资源、Worker与spawn模型调用，再上传两包及SHA256。
 - 预览标签统一上/下/本/底/手，默认495逻辑像素。自动底牌框必须原样显示bottom_region实际判断边界，空区也显示；只有尚未定位手牌保留search:示意，不得再用宽泛底牌示意替代真实范围。拼图按实际Plan标裁片名称。
 - core/vision/detection_filter.py在原图坐标恢复后、区域解析前统一过滤同位置候选：IoU≥0.65通常取最高置信度，同分保留先出现者；J与大小王同位置或符合竖排内嵌字母几何时优先大小王，不额外增加大小王置信度门槛。不同位置相同点数保留。拼图异类完整候选保留到统一过滤器，不再仅因类别冲突回退；紧贴内部切口线的残片在还原阶段直接忽略，不能拿残片高分替代完整牌也不整帧作废。原始调用证据保留；final_boxes为过滤后结果，visual_filter记录duplicate_detections_resolved、策略与移除项，visual_filter_ms包含于布局阶段。不钳制剩余计数，不恢复本家出牌补扣。

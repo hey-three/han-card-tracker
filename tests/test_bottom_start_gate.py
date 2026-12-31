@@ -95,21 +95,59 @@ class BottomStartGateTests(unittest.TestCase):
                 self.feed(["5"], [])
                 self.assertEqual(self.tracker.state, settings.HAS_STARTED)
 
-    def test_old_round_display_survives_until_frame_length_reached(self) -> None:
-        """换局等待期间保留旧记录，新局满 FRAME_LENGTH 帧确认开局时才刷新。"""
+    def test_round_end_resets_immediately_and_next_round_starts_after_frame_length(self) -> None:
+        """局间结束立即重置记牌器余牌与出牌历史，新局满 FRAME_LENGTH 帧确认开局再扣新牌。"""
         for _ in range(3):
             self.feed(["3"], ["A"])
         self.assertEqual(self.tracker.remain_cards["A"], 3)
+        self.feed(["3"], ["A"], left_play=["2"])
+        self.feed(["3"], ["A"], left_play=["2"])
+        self.feed(["3"], ["A"], left_play=["2"])
+        self.assertEqual(self.tracker.show_cards["left"], [["2"]])
         self.tracker._empty_frames = 3
         self.tracker.begin_waiting("test")
+        # 结束即刻重置余牌与历史，不再保留上一局显示
+        self.assertEqual(self.tracker.remain_cards["A"], 4)
+        self.assertEqual(self.tracker.remain_cards["2"], 4)
+        self.assertEqual(self.tracker.show_cards["left"], [])
+        self.assertTrue(self.tracker.awaiting_next_round)
         for _ in range(2):
             self.feed(["K"], ["Q"])
-            self.assertEqual(self.tracker.remain_cards["A"], 3)
+            self.assertEqual(self.tracker.remain_cards["Q"], 4)
             self.assertTrue(self.tracker.awaiting_next_round)
         self.feed(["J"], ["Q"])
         self.assertEqual(self.tracker.remain_cards["A"], 4)
         self.assertEqual(self.tracker.remain_cards["Q"], 3)
         self.assertFalse(self.tracker.awaiting_next_round)
+
+    def test_bottom_only_accumulates_hand_during_opening_for_same_frame_or_next_frame_deduction(self) -> None:
+        """仅底牌模式下底牌计数期间同步记录手牌滑窗：三帧手牌一致则第3帧同步扣牌，第2~4帧一致则第4帧扣牌。"""
+        # 场景一：第 1~3 帧底牌都在且手牌连续一致，第 3 帧底牌确认开局的同时直接首扣手牌
+        self.tracker = DoudizhuTracker()
+        self.feed(["3"], ["A", "K", "Q"])
+        self.assertEqual(self.tracker.state, settings.WAIT_BEGIN)
+        self.feed(["4"], ["A", "K", "Q"])
+        self.assertEqual(self.tracker.state, settings.WAIT_BEGIN)
+        self.feed(["5"], ["A", "K", "Q"])
+        self.assertEqual(self.tracker.state, settings.STARTED_RECORD_CARD)
+        self.assertEqual(self.tracker.remain_cards["A"], 3)
+        self.assertEqual(self.tracker.remain_cards["K"], 3)
+        self.assertEqual(self.tracker.remain_cards["Q"], 3)
+
+        # 场景二：第 1 帧手牌不稳，第 2、3 帧手牌稳定且底牌在第 3 帧完成开局 -> 第 3 帧进 HAS_STARTED，第 4 帧滑窗凑满 3 帧立刻首扣
+        self.tracker = DoudizhuTracker()
+        self.feed(["3"], ["3", "4"])
+        self.assertEqual(self.tracker.state, settings.WAIT_BEGIN)
+        self.feed(["4"], ["A", "K", "Q"])
+        self.assertEqual(self.tracker.state, settings.WAIT_BEGIN)
+        self.feed(["5"], ["A", "K", "Q"])
+        self.assertEqual(self.tracker.state, settings.HAS_STARTED)
+        self.assertEqual(sum(self.tracker.remain_cards.values()), 54)
+        self.feed(["5"], ["A", "K", "Q"])
+        self.assertEqual(self.tracker.state, settings.STARTED_RECORD_CARD)
+        self.assertEqual(self.tracker.remain_cards["A"], 3)
+        self.assertEqual(self.tracker.remain_cards["K"], 3)
+        self.assertEqual(self.tracker.remain_cards["Q"], 3)
 
     def test_bottom_only_mode_never_starts_without_bottom_cards(self) -> None:
         """默认仅底牌模式下，无底牌时即使手牌满 17/20 张或配对手出牌也不开局。"""
@@ -216,11 +254,11 @@ class BottomStartGateTests(unittest.TestCase):
             self.feed(["2"], [], self_play=["3", "3", "3"])
             self.assertTrue(self.tracker.awaiting_next_round)
             self.assertEqual(self.tracker.state, settings.WAIT_BEGIN)
-            # 结束等待期间保留最后一手出牌与余牌显示
-            self.assertEqual(self.tracker.show_cards["self"], [["3", "3", "3"]])
-            self.assertEqual(sum(self.tracker.remain_cards.values()), 51)
+            # 结束立即重置记牌器，不保留上一局出牌与余牌
+            self.assertEqual(self.tracker.show_cards["self"], [])
+            self.assertEqual(sum(self.tracker.remain_cards.values()), 54)
 
-            # 下一局发牌稳定后立即刷新牌账并扣新牌
+            # 下一局发牌稳定后立即开局并扣新牌
             for _ in range(3):
                 now += 0.5
                 self.feed(["2"], ["A", "K"])
@@ -230,6 +268,27 @@ class BottomStartGateTests(unittest.TestCase):
             self.assertEqual(sum(self.tracker.remain_cards.values()), 52)
             self.assertEqual(self.tracker.remain_cards["A"], 3)
             self.assertEqual(self.tracker.remain_cards["K"], 3)
+
+    def test_bottom_only_recording_ends_purely_on_empty_hand_ignoring_bottom(self) -> None:
+        """仅底牌模式下进入记牌阶段后不再依赖底牌，即使底牌仍存在，手牌清空满帧与时长即结束并重置。"""
+        now = 0.0
+        with patch.multiple(settings, OPENING_TRIGGER="bottom_only", FRAME_LENGTH=3, RESET_TIME=3.0), \
+                patch("core.games.doudizhu.monotonic", side_effect=lambda: now):
+            self.tracker = DoudizhuTracker()
+            for _ in range(3):
+                now += 0.5
+                self.feed(["2"], ["A", "K"])
+            self.assertEqual(self.tracker.state, settings.STARTED_RECORD_CARD)
+            self.assertEqual(sum(self.tracker.remain_cards.values()), 52)
+            for _ in range(2):
+                now += 1.5
+                self.feed(["2"], [])
+                self.assertFalse(self.tracker.awaiting_next_round)
+            now += 1.5
+            self.feed(["2"], [])
+            self.assertTrue(self.tracker.awaiting_next_round)
+            self.assertEqual(self.tracker.state, settings.WAIT_BEGIN)
+            self.assertEqual(sum(self.tracker.remain_cards.values()), 54)
 
     def test_compute_hand_superset_diff_handles_duplicates_and_rejects_non_supersets(self) -> None:
         """纯函数校验多重集真子集超集差集提取，保留阅读顺序并拒绝等集、子集与交叉集。"""

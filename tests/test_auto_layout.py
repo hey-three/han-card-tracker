@@ -40,7 +40,9 @@ class AutoLayoutTests(unittest.TestCase):
 
     def setUp(self) -> None:
         """校准默认牌桌，禁用所有磁盘写入。"""
-        changes = patch.multiple(settings, FRAME_LENGTH=3, DEBUG_MODE=False, PACKED_INFERENCE=False)
+        changes = patch.multiple(
+            settings, FRAME_LENGTH=3, DEBUG_MODE=False, PACKED_INFERENCE=False, OPENING_TRIGGER="bottom_only",
+        )
         changes.start()
         self.addCleanup(changes.stop)
         self.analyzer = AutoLayoutAnalyzer()

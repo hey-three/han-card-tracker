@@ -21,8 +21,9 @@ from core.layout.auto_layout import AutoLayoutAnalyzer, LayoutObservation, read_
 from core.layout.layout_analyzer import LayoutAnalyzer
 from core.layout.preview_regions import preview_regions
 from core.packing.packed_pipeline import PackedPipeline
-from core.types import read_detections
+from core.types import Box, read_detections
 from core.vision.detection_filter import resolve_duplicate_detections
+from core.vision.frame_buffer import AsyncFrameBuffer, CaptureSpec
 from core.vision.screen_capture import ScreenCapture
 
 if TYPE_CHECKING:
@@ -79,8 +80,69 @@ class GameController:
         self.packed_pipeline = PackedPipeline()
         self.last_performance: dict[str, float] = {}
         self.diagnostics: DiagnosticRecorder | None = None
+        self._frame_buffer: AsyncFrameBuffer | None = None
+        self._last_capture_size: tuple[int, int] | None = None
         self.request_context = (0, 0)
         self._diagnostic_round = 0
+
+    def start_frame_buffer(self) -> None:
+        """在推理子进程中启动双线程单槽异步采集与拼图缓冲。"""
+        if self._frame_buffer is None:
+            self._frame_buffer = AsyncFrameBuffer(self._build_capture_spec())
+        else:
+            self._frame_buffer.update_spec(self._build_capture_spec(), invalidate_slot=True)
+        self._frame_buffer.start()
+
+    def stop_frame_buffer(self) -> None:
+        """停止并回收后台采集与拼图线程。"""
+        buf = getattr(self, "_frame_buffer", None)
+        if buf is not None:
+            buf.stop()
+            self._frame_buffer = None
+
+    def _build_capture_spec(self) -> CaptureSpec:
+        """根据当前布局、记牌阶段与已学单牌尺度构造不可变采集拼图参数。
+
+        Returns:
+            供后台采集线程消费的 CaptureSpec 快照。
+        """
+        is_auto = isinstance(self.layout_analyzer, AutoLayoutAnalyzer)
+        names: list[str] = []
+        regions: tuple[Box, ...] | None = None
+        scales: tuple[float, ...] | None = None
+        packed_mode = False
+        if not is_auto:
+            recording = self.tracker.state == settings.STARTED_RECORD_CARD
+            hand_only = settings.OPENING_TRIGGER == "hand_only"
+            names, selected = stage_selection(self.layout_config["layout"], recording, hand_only=hand_only)
+            if settings.PACKED_INFERENCE:
+                packed_mode = True
+                regions = tuple(selected)
+                last_size = getattr(self, "_last_capture_size", None)
+                if last_size is not None:
+                    scales = tuple(self.packed_pipeline.scale_weights(last_size, self.layout_config["layout"], names))
+                else:
+                    scales = tuple(self.packed_pipeline.scale_profile.weights(names))
+        pace = max(0.015, min(0.05, float(settings.DETECT_INTERVAL_SEC) / 4.0))
+        return CaptureSpec(
+            window_title=self.layout_config["window_title"],
+            packed_mode=packed_mode,
+            region_names=tuple(names),
+            regions=regions,
+            scales=scales,
+            canvas_size=self._model_canvas_size(),
+            pace_sec=pace,
+        )
+
+    def _sync_frame_buffer(self, *, invalidate: bool = False) -> None:
+        """将最新阶段、布局或尺度参数同步给后台采集拼图线程。
+
+        Args:
+            invalidate: 为 True 时立刻作废槽位中旧帧（用于重置/切布局/切配置）。
+        """
+        buf = getattr(self, "_frame_buffer", None)
+        if buf is not None:
+            buf.update_spec(self._build_capture_spec(), invalidate_slot=invalidate)
 
     def attach_diagnostics(self, recorder: DiagnosticRecorder) -> None:
         """由进程入口注入诊断服务，独立控制器测试不向真实目录写日志。
@@ -221,32 +283,67 @@ class GameController:
             RuntimeError: 截图或推理失败。
         """
         started = time.perf_counter()
-        img = self.screen_capture.capture_window()
-        captured = time.perf_counter()
-        if trace:
-            trace.image("original", img)
         self.last_screenshot_jpeg = None
         self.last_screenshot_regions = {}
         raw_result: object | None
         yolo_ms: float
-        # 自动布局整图；手动布局由已确认的检测方式偏好选择。
-        names: list[str] = []
-        regions = None
-        scales = None
-        if not isinstance(self.layout_analyzer, AutoLayoutAnalyzer):
-            use_five_regions = self.tracker.state == settings.STARTED_RECORD_CARD
-            names, selected = stage_selection(self.layout_config["layout"], use_five_regions)
-            if settings.PACKED_INFERENCE:
-                regions = selected
-                if img is not None:
-                    scales = self.packed_pipeline.scale_weights(img.size, self.layout_config['layout'], names)
         joker_labels = {label for label, card in settings.YOLO_TO_CARD_MAPPING.items() if card in ('大', '小')}
         jack_labels = {label for label, card in settings.YOLO_TO_CARD_MAPPING.items() if card == 'J'}
-        raw_result, yolo_ms = self.packed_pipeline.detect(img, self.yolo_inferencer, regions,
-                                                       scales=scales, canvas_size=self._model_canvas_size(),
-                                                       region_names=names or None,
-                                                       full_label='自动布局整图' if isinstance(self.layout_analyzer, AutoLayoutAnalyzer) else '手动布局原图',
-                                                       trace=trace, joker_labels=joker_labels, jack_labels=jack_labels)
+        full_label = '自动布局整图' if isinstance(self.layout_analyzer, AutoLayoutAnalyzer) else '手动布局原图'
+        names: list[str] = []
+        buf = getattr(self, "_frame_buffer", None)
+        if buf is not None and buf.is_running:
+            prepared = buf.take_latest(timeout=2.0)
+            captured = time.perf_counter()
+            if prepared is None:
+                img = None
+                capture_ms = (captured - started) * 1000
+                if trace:
+                    trace.image("original", None)
+                raw_result, yolo_ms = self.packed_pipeline.detect(
+                    None, self.yolo_inferencer, None, full_label=full_label,
+                    trace=trace, joker_labels=joker_labels, jack_labels=jack_labels,
+                )
+            else:
+                img = prepared.image
+                capture_ms = prepared.capture_ms
+                if img is not None:
+                    self._last_capture_size = img.size
+                if hasattr(self.screen_capture, "last_capture_method"):
+                    self.screen_capture.last_capture_method = prepared.capture_method
+                if trace:
+                    trace.image("original", img)
+                names = list(prepared.region_names)
+                raw_result, yolo_ms = self.packed_pipeline.detect_prepared(
+                    prepared, self.yolo_inferencer, full_label=full_label,
+                    trace=trace, joker_labels=joker_labels, jack_labels=jack_labels,
+                )
+        else:
+            img = self.screen_capture.capture_window()
+            captured = time.perf_counter()
+            capture_ms = (captured - started) * 1000
+            if img is not None:
+                self._last_capture_size = img.size
+            if trace:
+                trace.image("original", img)
+            # 自动布局整图；手动布局由已确认的检测方式偏好选择：仅手牌 1区→4区，仅底牌 2区→4区。
+            regions = None
+            scales = None
+            if not isinstance(self.layout_analyzer, AutoLayoutAnalyzer):
+                recording = self.tracker.state == settings.STARTED_RECORD_CARD
+                hand_only = settings.OPENING_TRIGGER == "hand_only"
+                names, selected = stage_selection(self.layout_config["layout"], recording, hand_only=hand_only)
+                if settings.PACKED_INFERENCE:
+                    regions = selected
+                    if img is not None:
+                        scales = self.packed_pipeline.scale_weights(img.size, self.layout_config['layout'], names)
+            raw_result, yolo_ms = self.packed_pipeline.detect(
+                img, self.yolo_inferencer, regions,
+                scales=scales, canvas_size=self._model_canvas_size(),
+                region_names=names or None,
+                full_label=full_label,
+                trace=trace, joker_labels=joker_labels, jack_labels=jack_labels,
+            )
         detected = time.perf_counter()
         preview_started = time.perf_counter()
         if settings.SHOW_CURRENT_SCREENSHOT and self.packed_pipeline.last_input is not None:
@@ -302,10 +399,11 @@ class GameController:
                 and self.tracker.awaiting_next_round and not was_awaiting):
             self.layout_analyzer.wait_for_next_round(self.tracker.round_end_reason)
             self.packed_pipeline.reset()
+        self._sync_frame_buffer(invalidate=False)
         zone_cards: dict[str, list[list[str]]] = self._format_zone_cards(show_cards)
         finished = time.perf_counter()
         self.last_performance = dict(self.packed_pipeline.timings)
-        self.last_performance.update(capture_ms=(captured-started)*1000, model_ms=yolo_ms,
+        self.last_performance.update(capture_ms=capture_ms, model_ms=yolo_ms,
                                      visual_filter_ms=visual_filter_ms,
                                      preview_ms=preview_ms,
                                      layout_save_ms=(finished-detected)*1000-preview_ms, pipeline_ms=(finished-started)*1000)
@@ -360,6 +458,7 @@ class GameController:
         self.packed_pipeline = PackedPipeline()
         if isinstance(self.layout_analyzer, AutoLayoutAnalyzer):
             self.layout_analyzer.reset()
+        self._sync_frame_buffer(invalidate=True)
 
     @property
     def layout_status(self) -> str:
@@ -376,9 +475,9 @@ class GameController:
                 if progress > 0:
                     state = f"手牌稳定确认 {progress}/{required}"
                 else:
-                    state = "保留上一局，等待新手牌" if self.tracker.awaiting_next_round else "等待手牌稳定"
+                    state = "上一局已结束，等待新手牌" if self.tracker.awaiting_next_round else "等待手牌稳定"
             else:
-                state = "保留上一局，等待底牌出现" if self.tracker.awaiting_next_round else "等待底牌出现"
+                state = "上一局已结束，等待底牌出现" if self.tracker.awaiting_next_round else "等待底牌出现"
                 if self.tracker.state == settings.HAS_STARTED:
                     state = "已开局，等待非空手牌稳定"
                 elif self.tracker._bottom_start_frames:
@@ -440,6 +539,8 @@ class GameController:
         self.packed_pipeline = PackedPipeline()
         settings.WINDOW_LAYOUTS[layout_name] = deepcopy(config)
         settings.CURRENT_LAYOUT = layout_name
+        self._last_capture_size = None
+        self._sync_frame_buffer(invalidate=True)
 
     def switch_model(self, model_name: str) -> None:
         """模型和 Tracker 都创建成功后才发布新状态。
@@ -464,6 +565,7 @@ class GameController:
         self.packed_pipeline = PackedPipeline()
         if isinstance(self.layout_analyzer, AutoLayoutAnalyzer):
             self.layout_analyzer.reset()
+        self._sync_frame_buffer(invalidate=True)
 
     def switch_device(self, device_name: str) -> None:
         """设备切换成功后重建推理器并重置牌局；失败时保留原推理器、配置及牌局。
@@ -488,6 +590,7 @@ class GameController:
         self.packed_pipeline = PackedPipeline()
         if isinstance(self.layout_analyzer, AutoLayoutAnalyzer):
             self.layout_analyzer.reset()
+        self._sync_frame_buffer(invalidate=True)
 
     def update_settings(self, updates: Mapping[str, object]) -> None:
         """应用允许热更新的参数，禁止绕过组件切换流程。
@@ -535,6 +638,7 @@ class GameController:
             self.packed_pipeline = PackedPipeline()
         self.yolo_inferencer.yolo_conf = settings.YOLO_CONFIDENCE_THRESHOLD
         self.yolo_inferencer.yolo_iou = settings.YOLO_IOU_THRESHOLD
+        self._sync_frame_buffer(invalidate=True)
 
     def execute_command(self, name: str, payload: object) -> None:
         """分派控制命令，统一由进程入口捕获错误并回执。
@@ -578,6 +682,7 @@ class GameController:
             self.tracker.interrupt_observation()
         if isinstance(self.layout_analyzer, AutoLayoutAnalyzer):
             self.layout_analyzer.interrupt_observation()
+        self._sync_frame_buffer(invalidate=True)
 
     def _format_zone_cards(self, show_cards: dict[str, list[list[str]]]) -> dict[str, list[list[str]]]:
         """将 Tracker 的 show_cards 格式化为 zone_cards。

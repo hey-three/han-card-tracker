@@ -21,7 +21,7 @@ class InitialHandContractTests(unittest.TestCase):
 
     def setUp(self) -> None:
         """固定连续确认阈值，加载去隐私的历史牌面。"""
-        self.enterContext(patch.multiple(settings, FRAME_LENGTH=1, DEBUG_MODE=False))
+        self.enterContext(patch.multiple(settings, FRAME_LENGTH=1, DEBUG_MODE=False, OPENING_TRIGGER="bottom_only"))
         self.fixture = json.loads(Path('tests/fixtures/initial_hand_missed_king.json').read_text(encoding='utf-8'))
 
     def frame(self, hand: list[str], zone: str = '', cards: list[str] | None = None) -> dict[str, list[str]]:
@@ -48,9 +48,10 @@ class InitialHandContractTests(unittest.TestCase):
         """
         frames = [self.frame(self.fixture['initial_hand']) for _ in range(2)]
         regions = {'left': 'opponent_left', 'self': 'player_played', 'right': 'opponent_right'}
+        remaining_hand = self.fixture['initial_hand'][:1]
         for event in self.fixture['plays']:
-            frames.append(self.frame([]))
-            frames.append(self.frame([], regions[event['zone']], event['cards']))
+            frames.append(self.frame(remaining_hand))
+            frames.append(self.frame(remaining_hand, regions[event['zone']], event['cards']))
         return frames
 
     def test_incomplete_initial_hand_is_not_silently_rewritten_from_own_plays(self) -> None:
@@ -93,10 +94,11 @@ class InitialHandContractTests(unittest.TestCase):
         self.assertEqual(tracker.show_cards['self'], [['K'], ['K']])
         self.assertEqual(tracker._initial_hand, ['K'])
         tracker.begin_waiting('test')
-        self.assertEqual(tracker.remain_cards['K'], 3)
+        self.assertEqual(tracker.remain_cards['K'], 4)
+        self.assertEqual(tracker.show_cards['self'], [])
         with patch.object(settings, 'FRAME_LENGTH', 2):
             tracker.get_cards_number(self.frame(['K', 'K']), 0.)
-            self.assertEqual(tracker.remain_cards['K'], 3)
+            self.assertEqual(tracker.remain_cards['K'], 4)
             tracker.get_cards_number(self.frame(['K', 'K']), 0.)
         self.assertEqual(tracker.remain_cards['K'], 2)
         self.assertEqual(tracker.show_cards['self'], [])

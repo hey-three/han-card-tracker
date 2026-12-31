@@ -137,7 +137,7 @@ window_layouts:
       - 0.16330935251798562
 yolo_confidence_threshold: 0.6
 yolo_iou_threshold: 0.45
-yolo_model_name: n960(弱)
+yolo_model_name: s960(强)
 yolo_to_card_mapping:
   A: A
   J: J
@@ -156,7 +156,7 @@ yolo_to_card_mapping:
   two: '2'
 show_layout_status: true
 packed_inference: true
-full_diagnostics: true
+full_diagnostics: false
 diagnostic_disk_gib: 10.1
 panel_arrangement: horizontal
 last_layouts:

@@ -1435,12 +1435,15 @@ class CardUI(QMainWindow):
         self._refresh_title_status()
 
     @Slot()
-    def on_worker_finished(self):
-        """
-        worker 一轮结束（保持你原逻辑）：
-        - 解除 busy，允许下一轮定时触发
-        """
+    def on_worker_finished(self) -> None:
+        """一轮检测结束后解除 busy；若本轮耗时已达到检测间隔则立刻派发下一帧，避免空等整拍。"""
         self._busy = False
+        if self.worker.state == "ready" and not self.is_paused and self.timer.isActive():
+            elapsed_ms = (time.perf_counter() - self._last_cycle_start) * 1000
+            interval_ms = max(1, int(self.detect_interval_sec * 1000))
+            if elapsed_ms >= interval_ms:
+                self.timer.start(interval_ms)
+                QTimer.singleShot(0, self.request_one_update)
 
     def closeEvent(self, event: QCloseEvent) -> None:
         """关闭主窗口时联动关闭设置与编辑器；若编辑器有未保存修改且用户取消则拦截退出。

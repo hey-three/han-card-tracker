@@ -23,17 +23,18 @@ __all__ = ["DoudizhuTracker", "is_valid_doudizhu_play"]
 class DoudizhuTracker(BaseCardTracker):
     """按配置切换“仅底牌”或“仅手牌”驱动斗地主生命周期与余牌统计。
 
-    - 仅底牌（``bottom_only``）：底牌区连续 ``FRAME_LENGTH`` 帧检测到任意牌进入 ``HAS_STARTED``，
-      随后非空合法手牌连续 ``FRAME_LENGTH`` 帧稳定后执行一次性首扣；底牌与手牌同时连续为空
-      满足帧数及时长门槛后结束本局。
-    - 仅手牌（``hand_only``）：不依赖底牌、亦不限制 17/20 张门槛；检测到非空合法手牌连续
-      ``FRAME_LENGTH`` 帧稳定即直接开局并扣除该手牌。本局内若后续稳定手牌为已扣手牌的真超集
-      （如发牌补全 ``345 → 345678910`` 或叫地主 17 张升为地主 20 张），仅补扣新增差集而不重扣旧牌；
-      手牌连续为空满足帧数及时长门槛后结束本局。
+    - 仅底牌（``bottom_only``）：等待期同时累计底牌帧数与本家手牌滑窗；底牌区连续
+      ``FRAME_LENGTH`` 帧有牌进 ``HAS_STARTED``，若此时手牌滑窗已连续 ``FRAME_LENGTH`` 帧
+      一致则同帧直接首扣进 ``STARTED_RECORD_CARD``（无需重新等满下一轮）。进入记牌阶段后
+      不再依赖底牌区，仅凭本家手牌区连续为空达到门槛即结束本局并立即重置记牌器。
+    - 仅手牌（``hand_only``）：全程不依赖底牌、亦不限制 17/20 张门槛；非空合法手牌连续
+      ``FRAME_LENGTH`` 帧稳定即直接开局并扣除该手牌。本局记牌期间若后续稳定手牌为已扣手牌的
+      真超集（如 ``345 → 345678910`` 或叫地主 17 张升为地主 20 张），仅补扣新增差集；
+      本家手牌连续为空达到门槛后结束本局并立即重置记牌器。
 
     Attributes:
-        awaiting_next_round: 牌局结束后保留旧显示，等待下一局确认开局。
-        round_end_reason: 最近一次本局结束进入等待的原因说明。
+        awaiting_next_round: 上一局刚通过空区结束并重置，等待下一局确认开局。
+        round_end_reason: 最近一次本局结束重置的原因说明。
         _initial_hand: 本局已确认并从剩余牌中扣除的本家手牌（仅手牌模式下随超集补全同步扩充）。
         _bottom_visible: 当前有效观测中底牌区是否至少有一张牌。
         _bottom_start_frames: 等待开局时连续有底牌的截图数，按 FRAME_LENGTH 确认。
@@ -118,17 +119,20 @@ class DoudizhuTracker(BaseCardTracker):
         self.no_target_time = time.time()
 
     def begin_waiting(self, reason: str) -> None:
-        """内部结束并保留旧牌数、历史，等待下一局确认开局后才刷新。
+        """本局结束时直接重置记牌器余牌与出牌历史，进入下一局等待状态。
 
         Args:
             reason: 本局满足空区结束条件的原因说明。
         """
         had_empty_end = self._empty_frames > 0
+        super().reset()
         self.state = WAIT_BEGIN
         self.awaiting_next_round = True
         self.round_end_reason = reason
+        self._initial_hand = []
         self._hand_cleared_for_next_round = had_empty_end
         self.interrupt_observation()
+        self.no_target_time = time.time()
 
     def interrupt_observation(self) -> None:
         """暂停或未知帧打断确认序列；保留当前牌局状态和显示。"""
@@ -140,7 +144,7 @@ class DoudizhuTracker(BaseCardTracker):
             cache.clear()
 
     def _advance_empty_end_timer(self, reason: str) -> None:
-        """累计空区帧数与持续时长，达标后进入下一局等待。
+        """累计空区帧数与持续时长，达标后结束本局并直接重置记牌器。
 
         Args:
             reason: 触发内部结束时记录的原因文案。
@@ -154,10 +158,14 @@ class DoudizhuTracker(BaseCardTracker):
             self.begin_waiting(reason)
 
     def observe_round_presence(self, present: bool | None, hand_present: bool | None = None) -> None:
-        """每张截图仅调用一次，按当前触发模式维护底牌门禁或空区结束计时。
+        """每张截图仅调用一次，维护开局底牌计数及空区结束计时。
 
-        仅底牌模式下由底牌与本家手牌共同控制结束；仅手牌模式下不依赖底牌存在性，
-        仅在记牌阶段手牌为空时累计结束计时。
+        - 记牌阶段（``STARTED_RECORD_CARD``）：两种触发模式均不再依赖底牌区，只由本家手牌区
+          存在性驱动（手牌非空清零计时，手牌未知打断计时，手牌为空在 ``get_cards_number`` 完成
+          当帧出牌记录后累计结束门槛）。
+        - 仅手牌模式（``hand_only``）：全阶段不依赖底牌存在性。
+        - 仅底牌模式（``bottom_only``）等待/已开局未首扣阶段：由底牌计数驱动开局，双空结束
+          ``HAS_STARTED``。
 
         Args:
             present: 底牌区有任意牌为 True，确定无牌为 False，未知为 None。
@@ -171,9 +179,11 @@ class DoudizhuTracker(BaseCardTracker):
         if hand_present is False:
             self._hand_cleared_for_next_round = True
 
-        if self._is_hand_only_mode():
+        # 已进入记牌阶段或处于仅手牌模式：均不再依赖底牌存在性。
+        if self.state == STARTED_RECORD_CARD or self._is_hand_only_mode():
             self._bottom_visible = bool(present)
-            self._bottom_start_frames = 0
+            if self._is_hand_only_mode():
+                self._bottom_start_frames = 0
             if hand_present is None:
                 self.interrupt_observation()
                 return
@@ -191,6 +201,7 @@ class DoudizhuTracker(BaseCardTracker):
             self._empty_frames, self._empty_since = 0, None
             return
 
+        # bottom_only 且处于 HAS_STARTED（底牌已开局、手牌尚未首次扣牌）
         if hand_present is None:
             self.interrupt_observation()
             return
@@ -203,14 +214,14 @@ class DoudizhuTracker(BaseCardTracker):
         for cache in self.frame_caches.values():
             cache.clear()
         self._advance_empty_end_timer(
-            f"底牌区和本家手牌区连续至少 {settings.RESET_TIME:g} 秒且多帧无牌，等待下一局"
+            f"底牌区和本家手牌区连续至少 {settings.RESET_TIME:g} 秒且多帧无牌，本局已重置"
         )
 
     def get_cards_number(
         self, frame_data: dict[str, list[str]], yolo_ms: float,
         known_regions: set[str] | None = None,
     ) -> tuple[dict[str, int], dict[str, list[list[str]]], float]:
-        """按当前开局触发模式驱动状态转换、手牌扣减与换局保留显示。
+        """按当前开局触发模式与阶段驱动状态转换、手牌扣减及结束后重置。
 
         Args:
             frame_data: 当前各区域的业务牌点。
@@ -218,7 +229,7 @@ class DoudizhuTracker(BaseCardTracker):
             known_regions: 明确已知区域集合；None 使用 frame_data 的键。
 
         Returns:
-            剩余牌数、出牌历史和模型耗时；本局结束时保留旧显示，下局确认开局才刷新。
+            剩余牌数、出牌历史和模型耗时；本局结束后立即重置为初始 54 张与空历史。
         """
         self._last_yolo_ms = yolo_ms
         known = set(frame_data) if known_regions is None else known_regions
@@ -226,28 +237,33 @@ class DoudizhuTracker(BaseCardTracker):
         hand_present = bool(frame_data.get("player_hand")) if "player_hand" in known else None
         self.observe_round_presence(bottom_present, hand_present)
 
-        if self._is_hand_only_mode():
+        # 1) 记牌阶段（仅底牌与仅手牌统一）：不再依赖底牌，只看本家手牌与三家出牌，手牌清空达标直接重置。
+        if self.state == STARTED_RECORD_CARD:
             if hand_present is None:
                 return self.remain_cards, self.show_cards, self._last_yolo_ms
-            if self.state == WAIT_BEGIN:
-                if not hand_present:
-                    for cache in self.frame_caches.values():
-                        cache.clear()
-                    return self.remain_cards, self.show_cards, self._last_yolo_ms
-                self.run_game(frame_data, yolo_ms, known)
-                return self.remain_cards, self.show_cards, self._last_yolo_ms
-
             self.run_game(frame_data, yolo_ms, known)
             if not hand_present:
                 self.frame_caches["player_hand"].clear()
                 self._advance_empty_end_timer(
-                    f"本家手牌区连续至少 {settings.RESET_TIME:g} 秒且多帧无牌，等待下一局"
+                    f"本家手牌区连续至少 {settings.RESET_TIME:g} 秒且多帧无牌，本局已重置"
                 )
             return self.remain_cards, self.show_cards, self._last_yolo_ms
 
+        # 2) 仅手牌等待开局阶段：不依赖底牌，非空合法手牌连续满帧即开局并扣牌。
+        if self._is_hand_only_mode():
+            if hand_present is None:
+                return self.remain_cards, self.show_cards, self._last_yolo_ms
+            if not hand_present:
+                for cache in self.frame_caches.values():
+                    cache.clear()
+                return self.remain_cards, self.show_cards, self._last_yolo_ms
+            self.run_game(frame_data, yolo_ms, known)
+            return self.remain_cards, self.show_cards, self._last_yolo_ms
+
+        # 3) 仅底牌等待/已开局未首扣阶段：同步累计底牌帧与手牌滑窗，底牌达标瞬间若前 FRAME_LENGTH 帧手牌一致则同帧首扣。
         if bottom_present is None:
             return self.remain_cards, self.show_cards, self._last_yolo_ms
-        if self.state != WAIT_BEGIN:
+        if self.state == HAS_STARTED:
             if hand_present is not None:
                 self.run_game(frame_data, yolo_ms, known)
             return self.remain_cards, self.show_cards, self._last_yolo_ms
@@ -262,7 +278,7 @@ class DoudizhuTracker(BaseCardTracker):
 
     def _get_validity_region(self) -> str:
         """返回传统调用下的默认有效区域键名。"""
-        return "player_hand" if self._is_hand_only_mode() else "landlord_cards"
+        return "player_hand" if (self._is_hand_only_mode() or self.state == STARTED_RECORD_CARD) else "landlord_cards"
 
     def _has_stable_valid_hand(self, *, limit_hand_size: bool = False) -> bool:
         """判断本家手牌缓存是否已连续满 FRAME_LENGTH 帧一致且牌面合法。
@@ -290,7 +306,7 @@ class DoudizhuTracker(BaseCardTracker):
         return self._has_stable_valid_hand(limit_hand_size=self._is_hand_only_mode())
 
     def on_game_started(self) -> None:
-        """确认新局开始时重置牌账与出牌历史，保留当帧缓存供同帧首扣复用。"""
+        """确认新局开始时重置牌账与出牌历史，保留当帧及先前滑窗缓存供同帧首扣复用。"""
         self.remain_cards = settings.TOTAL_CARDS.copy()
         self.show_cards = {z["key"]: [] for z in settings.PLAYED_ZONES}
         self.has_found_empty = {z["key"]: False for z in settings.PLAYED_ZONES}

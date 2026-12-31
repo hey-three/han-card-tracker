@@ -17,6 +17,7 @@ class ControllerTests(unittest.TestCase):
         snapshot = settings.runtime_snapshot()
         self.addCleanup(settings.apply_runtime_settings, snapshot)
         self.addCleanup(setattr, settings, "CURRENT_LAYOUT", settings.CURRENT_LAYOUT)
+        settings.OPENING_TRIGGER = "bottom_only"
         self.controller = GameController.__new__(GameController)
         self.controller.game_name = "doudizhu"
         self.controller.layout_name = "old"
@@ -59,6 +60,13 @@ class ControllerTests(unittest.TestCase):
             self.controller._detect_frame()
             self.assertEqual(self.controller.packed_pipeline.detect.call_args.kwargs['canvas_size'], size)
             self.assertEqual(len(self.controller.packed_pipeline.detect.call_args.args[2]), 2)
+        with patch.object(settings, 'OPENING_TRIGGER', 'hand_only'):
+            self.controller.tracker.state = settings.WAIT_BEGIN
+            self.controller._detect_frame()
+            self.assertEqual(len(self.controller.packed_pipeline.detect.call_args.args[2]), 1)
+            self.controller.tracker.state = settings.STARTED_RECORD_CARD
+            self.controller._detect_frame()
+            self.assertEqual(len(self.controller.packed_pipeline.detect.call_args.args[2]), 4)
 
     def test_failed_enable_rolls_back_quota_and_settings_together(self) -> None:
         """同批修改额度后启动线程失败，后端内存也须恢复旧额度。"""

@@ -726,6 +726,28 @@ class UITests(unittest.TestCase):
         self.assertEqual(settings.LAYOUT_REFERENCE_LIMIT, 7)
         self.assertEqual(read_config(settings.CONFIG_PATH)['layout_reference_limit'], 7)
 
+    def test_worker_finished_dispatches_immediately_when_cycle_exceeds_interval(self) -> None:
+        """单轮耗时达到检测间隔时立刻异步派发下一帧；未达到间隔时仍交由定时器按原节奏触发。"""
+        self.window.worker.state = "ready"
+        self.window.is_paused = False
+        self.window.detect_interval_sec = 0.25
+        self.window.timer.start(250)
+        self.window._busy = True
+        with patch("ui.main_window.time.perf_counter", return_value=10.30), \
+                patch("ui.main_window.QTimer.singleShot") as single_shot:
+            self.window._last_cycle_start = 10.00  # 耗时 300ms >= 250ms
+            self.window.on_worker_finished()
+            self.assertFalse(self.window._busy)
+            single_shot.assert_called_once_with(0, self.window.request_one_update)
+
+        self.window._busy = True
+        with patch("ui.main_window.time.perf_counter", return_value=10.10), \
+                patch("ui.main_window.QTimer.singleShot") as single_shot:
+            self.window._last_cycle_start = 10.00  # 耗时 100ms < 250ms
+            self.window.on_worker_finished()
+            self.assertFalse(self.window._busy)
+            single_shot.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()

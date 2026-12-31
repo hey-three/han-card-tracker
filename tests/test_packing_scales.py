@@ -136,5 +136,23 @@ class PackingScaleTests(unittest.TestCase):
         self.assertAlmostEqual(pipeline.scale_profile.heights['player_hand'], .06)
 
 
+    def test_four_region_recording_adapts_without_bottom_cards(self) -> None:
+        """记牌阶段四区拼图不含底牌时，只要测得手牌与出牌参照即可自动调整权重，不卡在初始静态比例。"""
+        four_names = ['player_hand', 'opponent_left', 'opponent_right', 'player_played']
+        four_regions = [self.layout[k] for k in four_names]
+        cards = [
+            Detection('A', (400., 730., 420., 790.)),  # hand = 60
+            Detection('A', (100., 300., 120., 340.)),  # played = 40
+        ]
+        profile = AdaptivePackingScales()
+        for _ in range(3):
+            profile.observe(cards, (1000, 1000), four_names, four_regions)
+        weights = dict(zip(four_names, profile.weights(four_names)))
+        self.assertAlmostEqual(weights['player_hand'], 40. / 60.)
+        self.assertAlmostEqual(weights['opponent_left'], 1.0)
+        # 若请求包含底牌但未测得底牌，则仍退回初始权重
+        self.assertEqual(profile.weights(self.names), [INITIAL_REGION_SCALES[k] for k in self.names])
+
+
 if __name__ == '__main__':
     unittest.main()

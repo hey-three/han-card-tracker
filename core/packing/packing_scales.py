@@ -26,16 +26,17 @@ class AdaptivePackingScales:
         self._samples.clear()
 
     def weights(self, names: Sequence[str]) -> list[float]:
-        """未测准底牌前保留固定比例，测准后优先对齐出牌、其次手牌。
+        """当包含底牌区且尚未测准底牌时保留固定比例；无底牌的4区阶段有参照即可自适应。
 
         Args:
             names: 当前阶段参与的区域名。
         Returns:
-            同顺序的正权重；无底牌或参照时保持固定值，不循环试探放大。
+            同顺序的正权重；缺少必要参照时保持固定值，不循环试探放大。
         """
         played = [v for k, v in self.heights.items() if k not in ('landlord_cards', 'player_hand')]
         reference = median(played) if played else self.heights.get('player_hand')
-        if reference is None or 'landlord_cards' not in self.heights:
+        need_bottom = 'landlord_cards' in names
+        if reference is None or (need_bottom and 'landlord_cards' not in self.heights):
             return [INITIAL_REGION_SCALES.get(name, 1.) for name in names]
         weights = []
         for name in names:

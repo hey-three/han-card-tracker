@@ -26,7 +26,7 @@ class RoundLifecycleTests(unittest.TestCase):
     def setUp(self) -> None:
         """建立一张底牌与十七张手牌开局，使用可控时钟而非真实等待。"""
         self.enterContext(patch.multiple(settings, FRAME_LENGTH=3, SHOW_CURRENT_SCREENSHOT=False, DEBUG_MODE=False,
-                                        PACKED_INFERENCE=True, RESET_TIME=3.))
+                                        PACKED_INFERENCE=True, RESET_TIME=3., OPENING_TRIGGER="bottom_only"))
         config = settings.validate_layout({"window_title": "Game", "mode": "auto", "layout": {}})
         self.enterContext(patch.object(settings, "WINDOW_LAYOUTS", {"Auto": config}))
         with patch.object(GameController, "_create_inferencer", return_value=Mock()), patch("core.game_controller.ScreenCapture"):
@@ -67,13 +67,16 @@ class RoundLifecycleTests(unittest.TestCase):
         for _ in range(count):
             if self.manual_plan is not None:
                 recording = self.tracker.state == settings.STARTED_RECORD_CARD
-                names, regions, _ = stage_regions(self.controller.layout_config['layout'], recording)
+                hand_only = settings.OPENING_TRIGGER == "hand_only"
+                names, regions, _ = stage_regions(
+                    self.controller.layout_config['layout'], recording, hand_only=hand_only,
+                )
                 scales = self.controller.packed_pipeline.scale_weights(self.image.size, self.controller.layout_config['layout'], names)
-                key = (recording, tuple(scales))
+                key = (recording, hand_only, tuple(scales))
                 if key not in self.manual_plans:
                     self.manual_plans[key] = make_rect_plan(self.image.size, regions, scales, PACKED_INPUT_SIZE)
                 plan = self.manual_plans[key]
-                self.manual_plans[recording] = plan
+                self.manual_plans[(recording, hand_only)] = plan
                 projected = []
                 for tile in plan.tiles:
                     a, b, c, d = tile.source
@@ -102,8 +105,11 @@ class RoundLifecycleTests(unittest.TestCase):
         self.manual_plan = True
         self.manual_plans = {}
         for recording in (False, True):
-            _, regions, scales = stage_regions(config["layout"], recording)
-            self.manual_plans[recording] = make_rect_plan(self.image.size, regions, scales, PACKED_INPUT_SIZE)
+            for hand_only in (False, True):
+                _, regions, scales = stage_regions(config["layout"], recording, hand_only=hand_only)
+                self.manual_plans[(recording, hand_only)] = make_rect_plan(
+                    self.image.size, regions, scales, PACKED_INPUT_SIZE,
+                )
         self.feed(self.hand, 4)
 
     def test_diagnostic_folders_follow_real_round_start_and_first_frame(self) -> None:
@@ -276,22 +282,24 @@ class RoundLifecycleTests(unittest.TestCase):
             self.assertEqual(self.tracker.show_cards["left"], [["K"]])
             self.assertEqual(self.tracker.remain_cards["K"], 3)
 
-    def test_both_bottom_and_hand_empty_end_and_preserve_old_display(self) -> None:
-        """底牌与手牌同时为空达到帧数和时长门槛后结束，保留旧显示。"""
+    def test_both_bottom_and_hand_empty_end_and_reset_immediately(self) -> None:
+        """记牌阶段手牌清空达到帧数和时长门槛后立即结束并重置记牌器，不保留上一局旧记录。"""
         for manual in (False, True):
             if manual:
                 self.use_manual_layout()
             self.feed(self.hand + row(["K"], .22, .37))
-            old = deepcopy((self.tracker.remain_cards, self.tracker.show_cards))
+            self.assertEqual(self.tracker.show_cards["left"], [["K"]])
             self.feed([], 2, bottom=[], step=1.5)
             self.assertFalse(self.tracker.awaiting_next_round)
             self.feed([], 1, bottom=[], step=1.5)
             self.assertTrue(self.tracker.awaiting_next_round)
-            self.assertEqual((self.tracker.remain_cards, self.tracker.show_cards), old)
+            # 结束立即重置余牌和历史
+            self.assertEqual(sum(self.tracker.remain_cards.values()), 54)
+            self.assertTrue(all(not cards for cards in self.tracker.show_cards.values()))
             self.feed([], 1, bottom=[])
-            self.assertEqual((self.tracker.remain_cards, self.tracker.show_cards), old)
+            self.assertEqual(sum(self.tracker.remain_cards.values()), 54)
             self.feed([], 2)
-            self.assertEqual((self.tracker.remain_cards, self.tracker.show_cards), old)
+            self.assertEqual(self.tracker.state, settings.WAIT_BEGIN)
             self.feed([], 1)
             self.assertEqual(self.tracker.state, settings.HAS_STARTED)
             self.assertEqual(sum(self.tracker.remain_cards.values()), 54)
@@ -371,7 +379,12 @@ class RoundLifecycleTests(unittest.TestCase):
         self.assertEqual(Image.open(BytesIO(self.controller.last_screenshot_jpeg)).size, PACKED_INPUT_SIZE)
         self.assertTrue(self.controller.last_screenshot_regions)
         self.assertTrue(all(key.startswith('packed:') for key in self.controller.last_screenshot_regions))
+        # 进入记牌后 4 区拼图不含 landlord_cards，回到开局等待阶段 2 区才包含 landlord_cards
+        self.assertFalse(any('landlord_cards' in key for key in self.controller.last_screenshot_regions))
+        self.controller.reset()
+        self.feed([], 1)
         self.assertTrue(any('landlord_cards' in key for key in self.controller.last_screenshot_regions))
+        self.feed(self.hand, 3)
         self.feed(self.hand, 1, packed_bottom=False)
         self.assertEqual(Image.open(BytesIO(self.controller.last_screenshot_jpeg)).size, PACKED_INPUT_SIZE)
         self.assertEqual(self.controller.packed_pipeline.timings["model_calls"], 1.)
@@ -406,7 +419,7 @@ class RoundLifecycleTests(unittest.TestCase):
         self.controller.yolo_inferencer.detect_packed.assert_not_called()
 
     def test_before_bottom_appears_only_opening_tiles_are_inferred(self) -> None:
-        """仅底牌模式无底牌时保持二区等待；仅手牌模式开局前二区确认手牌后立即切五区记牌，均不回退整图。"""
+        """仅底牌模式无底牌时保持二区等待；仅手牌模式开局前单手牌1区确认后立即切四区记牌，均不回退整图。"""
         self.use_manual_layout()
         settings.SHOW_CURRENT_SCREENSHOT = True
         with patch.object(settings, "OPENING_TRIGGER", "bottom_only"):
@@ -421,13 +434,13 @@ class RoundLifecycleTests(unittest.TestCase):
             self.controller.yolo_inferencer.reset_mock()
             self.feed(self.hand, 2, bottom=[])
             self.assertEqual(self.tracker.state, settings.WAIT_BEGIN)
-            self.assertEqual(self.controller.last_performance['region_count'], 2.)
+            self.assertEqual(self.controller.last_performance['region_count'], 1.)
             self.feed(self.hand, 1, bottom=[])
             self.assertEqual(self.tracker.state, settings.STARTED_RECORD_CARD)
             self.feed(self.hand, 1, bottom=[])
             self.controller.yolo_inferencer.detect.assert_not_called()
             self.assertEqual(self.controller.yolo_inferencer.detect_packed.call_count, 4)
-            self.assertEqual(self.controller.last_performance['region_count'], 5.)
+            self.assertEqual(self.controller.last_performance['region_count'], 4.)
             self.assertEqual(Image.open(BytesIO(self.controller.last_screenshot_jpeg)).size, PACKED_INPUT_SIZE)
 
     def test_empty_and_unknown_opening_results_never_infer_full_frame(self) -> None:
@@ -452,8 +465,8 @@ class RoundLifecycleTests(unittest.TestCase):
         self.assertEqual(self.tracker.remain_cards, before)
         self.assertEqual(self.controller.packed_pipeline.route, '手动布局原图')
 
-    def test_manual_switches_two_to_five_regions_after_initial_deduction(self) -> None:
-        """有底牌开局但手牌未稳定仍用二区；扣牌后五区继续检测手牌。"""
+    def test_manual_switches_two_to_four_regions_after_initial_deduction(self) -> None:
+        """有底牌开局但手牌未稳定仍用二区；扣牌后切四区（不再拼底牌）继续检测手牌和三家出牌。"""
         self.use_manual_layout()
         self.controller.reset()
         self.feed([], 2)
@@ -464,7 +477,7 @@ class RoundLifecycleTests(unittest.TestCase):
         self.feed(self.hand, 3)
         self.assertEqual(self.tracker.state, settings.STARTED_RECORD_CARD)
         self.feed(self.hand, 1)
-        self.assertIn("5 区", self.controller.packed_pipeline.route)
+        self.assertIn("4 区", self.controller.packed_pipeline.route)
         plan = self.controller.packed_pipeline._plan
         self.assertTrue(any(t.source[3] >= self.image.height*.7 for t in plan.tiles))
         self.assertEqual(self.tracker.frame_caches["player_hand"][-1], [settings.YOLO_TO_CARD_MAPPING[c.name]
@@ -473,7 +486,7 @@ class RoundLifecycleTests(unittest.TestCase):
         self.assertTrue(self.tracker.awaiting_next_round)
         self.feed(self.hand, 1, bottom=[])
         self.assertEqual(self.controller.packed_pipeline.timings["tile_count"],
-                         float(len(self.manual_plans[False].tiles)))
+                         float(len(self.manual_plans[(False, False)].tiles)))
 
 
 if __name__ == "__main__":
