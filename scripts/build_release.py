@@ -59,9 +59,9 @@ def prepare_inputs(directory: Path) -> list[dict[str, object]]:
     from utils.layout_editor.coord import DEFAULT_MANUAL_LAYOUT_TEMPLATE
     default_manual = {k: list(v) for k, v in DEFAULT_MANUAL_LAYOUT_TEMPLATE.items()}
     config = {'device_choice': 'cpu', 'yolo_model_name': models[0].parent.name,
-              'current_layout': '默认手动布局', 'last_layouts': {'manual': '默认手动布局'},
-              'window_layouts': {'默认手动布局': {'mode': 'manual', 'layout': default_manual,
-                                              'window_title': '请在设置中选择游戏窗口'}},
+              'current_layout': '请新建布局', 'last_layouts': {'manual': '请新建布局'},
+              'window_layouts': {'请新建布局': {'mode': 'manual', 'layout': default_manual,
+                                            'window_title': '请在设置中选择游戏窗口'}},
               'always_on_top': True, 'panel_arrangement': 'horizontal',
               'yolo_confidence_threshold': 0.55, 'packed_inference': True,
               'frame_length': 3, 'detect_interval_sec': .25,

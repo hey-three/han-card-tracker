@@ -1,6 +1,6 @@
 always_on_top: true
 big_joker_shown: 🃏
-current_layout: 大唐斗地主
+current_layout: JJ斗地主
 debug_mode: false
 detect_interval_sec: 0.25
 device_choice: cpu
@@ -160,6 +160,6 @@ full_diagnostics: true
 diagnostic_disk_gib: 10.1
 panel_arrangement: horizontal
 last_layouts:
-  manual: 大唐斗地主
+  manual: JJ斗地主
   auto: 自动布局 · MuMu安卓设备
 opening_trigger: hand_only

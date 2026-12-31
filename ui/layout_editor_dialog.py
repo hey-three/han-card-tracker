@@ -493,19 +493,11 @@ class LayoutEditorDialog(QDialog):
 
     @staticmethod
     def _default_new_layout_regions() -> dict[str, tuple[float, float, float, float]]:
-        """返回新建布局自动预置的五区模板，优先沿用当前活动的手动布局。
+        """返回新建布局自动预置的默认五区模板（JJ斗地主归一化坐标）。
 
         Returns:
             包含五个归一化区域的字典。
         """
-        current = settings.WINDOW_LAYOUTS.get(settings.CURRENT_LAYOUT or '')
-        if isinstance(current, dict) and current.get('mode', 'manual') == 'manual':
-            regions = current.get('layout')
-            if isinstance(regions, dict) and all(
-                key in regions and isinstance(regions[key], (tuple, list)) and len(regions[key]) == 4
-                for key in REGION_KEYS
-            ):
-                return {key: tuple(float(v) for v in regions[key]) for key in REGION_KEYS}
         return dict(DEFAULT_MANUAL_LAYOUT_TEMPLATE)
 
     def _on_target_changed(self, title: str) -> None:

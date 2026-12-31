@@ -88,6 +88,7 @@ class InstallerPackagingTests(unittest.TestCase):
         self.assertAlmostEqual(cfg["yolo_confidence_threshold"], 0.55)
         self.assertTrue(cfg["packed_inference"])
         default_name = cfg["current_layout"]
+        self.assertEqual(default_name, "请新建布局")
         self.assertEqual(cfg["window_layouts"][default_name]["mode"], "manual")
         self.assertEqual(len(cfg["window_layouts"][default_name]["layout"]), 5)
 
