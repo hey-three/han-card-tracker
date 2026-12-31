@@ -11,7 +11,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QDialog, QMessageBox
 
 from config import settings
-from ui.auto_layout_dialog import AutoLayoutDialog
+from ui.dialogs.auto_layout_dialog import AutoLayoutDialog
 
 
 class AutoLayoutDialogTests(unittest.TestCase):
@@ -93,15 +93,15 @@ class AutoLayoutDialogTests(unittest.TestCase):
             dialog = self.make_dialog(['Game'])
             for name in (' ', 'Manual'):
                 dialog.edit_name.setText(name)
-                with patch('ui.auto_layout_dialog.QMessageBox.warning') as warning:
+                with patch('ui.dialogs.auto_layout_dialog.QMessageBox.warning') as warning:
                     dialog.accept()
                     warning.assert_called_once()
                 self.assertNotEqual(dialog.result(), QDialog.DialogCode.Accepted)
             dialog.edit_name.setText('Auto')
-            with patch('ui.auto_layout_dialog.QMessageBox.question', return_value=QMessageBox.StandardButton.No):
+            with patch('ui.dialogs.auto_layout_dialog.QMessageBox.question', return_value=QMessageBox.StandardButton.No):
                 dialog.accept()
             self.assertNotEqual(dialog.result(), QDialog.DialogCode.Accepted)
-            with patch('ui.auto_layout_dialog.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes):
+            with patch('ui.dialogs.auto_layout_dialog.QMessageBox.question', return_value=QMessageBox.StandardButton.Yes):
                 dialog.accept()
             self.assertEqual(dialog.result(), QDialog.DialogCode.Accepted)
 

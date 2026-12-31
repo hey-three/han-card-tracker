@@ -15,7 +15,7 @@ from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QWidget
 
 from core.packing.packed_pipeline import PackedPipeline
-from ui.screenshot_preview import ScreenshotPreviewDialog
+from ui.windows.preview_window import ScreenshotPreviewDialog
 
 COLORS = ((255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0))
 

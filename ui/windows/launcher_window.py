@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
 import os
 from typing import TYPE_CHECKING
 
@@ -46,7 +47,9 @@ from config.options import (
 )
 import config.settings as settings
 from config.version import APP_VERSION_TAG
-from ui.fluent_widgets import (
+from ui.theme.icons import line_icon
+from ui.theme.tokens import ThemeTokens, build_launcher_stylesheet, resolve_theme_tokens
+from ui.widgets.fluent_controls import (
     BrandMarkWidget,
     FluentComboBox,
     FluentDoubleStepper,
@@ -55,16 +58,12 @@ from ui.fluent_widgets import (
     SettingsCard,
     SidebarNavButton,
     StatusBadge,
-    ThemeTokens,
-    build_launcher_stylesheet,
-    resolve_theme_tokens,
 )
-from ui.icons import line_icon
-from ui.layout_combo import ResponsiveImageLabel
-from ui.switch_control import SwitchControl
+from ui.widgets.responsive_image import ResponsiveImageLabel
+from ui.widgets.switch_control import SwitchControl
 
 if TYPE_CHECKING:
-    from ui.main_window import CardUI
+    from ui.windows.tracker_window import CardUI
 
 _PAGE_META: tuple[tuple[str, str, str], ...] = (
     ("开始与布局", "home", "开始与布局"),
@@ -103,7 +102,6 @@ class LauncherWindow(QWidget):
         self._tracking_active = False
         self._layout_filter = 0  # 0 全部, 1 手动框选, 2 自动布局
         self._nav_buttons: list[SidebarNavButton] = []
-        self._status_badges: list[StatusBadge] = []
 
         self.setObjectName("LauncherWindow")
         self.setWindowTitle(f"Han 记牌器 {APP_VERSION_TAG} · 配置中心")
@@ -111,6 +109,7 @@ class LauncherWindow(QWidget):
         self.resize(880, 620)
 
         self._build_ui()
+        self._bind_mirrored_controls()
         self._apply_theme()
         self.refresh_from_settings()
         self.update_worker_status(owner.worker.state, owner.worker.is_loading_model)
@@ -172,7 +171,6 @@ class LauncherWindow(QWidget):
         status_layout.addWidget(status_header)
 
         self.engine_badge = StatusBadge("正在加载模型…", "warning", self.sidebar_status_card)
-        self._status_badges.append(self.engine_badge)
         status_layout.addWidget(self.engine_badge)
 
         self.lbl_engine_hint = QLabel("后台已开始预热，配置完成即可秒开", self.sidebar_status_card)
@@ -223,7 +221,6 @@ class LauncherWindow(QWidget):
 
         self.switch_skip_footer = SwitchControl("下次跳过配置大厅", self.footer_frame)
         self.switch_skip_footer.setObjectName("SkipLauncherFooterSwitch")
-        self.switch_skip_footer.value_changed.connect(self._on_skip_launcher_changed)
         footer_layout.addWidget(self.switch_skip_footer)
 
         lbl_skip = QLabel("下次启动直接开始记牌（跳过此页）", self.footer_frame)
@@ -242,6 +239,54 @@ class LauncherWindow(QWidget):
 
         right_layout.addWidget(self.footer_frame)
         root.addWidget(right_panel, 1)
+
+    @staticmethod
+    def _bind_mirror_segments(
+        controls: Sequence[SegmentedControl],
+        callback: Callable[[int], None],
+    ) -> None:
+        """绑定成对分段控件：任意一处切换时静默同步镜像端并派发一次回调。
+
+        Args:
+            controls: 互为镜像的分段选择器序列。
+            callback: 实际执行设置变更的槽函数。
+        """
+        def _on_changed(index: int) -> None:
+            for ctrl in controls:
+                ctrl.set_current_index_silently(index)
+            callback(index)
+
+        for ctrl in controls:
+            ctrl.index_changed.connect(_on_changed)
+
+    @staticmethod
+    def _bind_mirror_switches(
+        controls: Sequence[SwitchControl],
+        callback: Callable[[int], None],
+    ) -> None:
+        """绑定成对滑动开关：任意一处切换时静默同步镜像端并派发一次回调。
+
+        Args:
+            controls: 互为镜像的滑动开关序列。
+            callback: 实际执行设置变更的槽函数。
+        """
+        def _on_changed(value: int) -> None:
+            if value not in (0, 1):
+                return
+            enabled = bool(value)
+            for ctrl in controls:
+                ctrl.set_checked_silently(enabled)
+            callback(value)
+
+        for ctrl in controls:
+            ctrl.value_changed.connect(_on_changed)
+
+    def _bind_mirrored_controls(self) -> None:
+        """统一连接跨页面镜像控件组，消除多处手工双向同步。"""
+        self._trigger_mirrors = (self.seg_home_trigger, self.seg_general_trigger)
+        self._skip_mirrors = (self.switch_skip_footer, self.switch_skip_general)
+        self._bind_mirror_segments(self._trigger_mirrors, self._owner.on_opening_trigger_changed)
+        self._bind_mirror_switches(self._skip_mirrors, self._owner.on_skip_launcher_changed)
 
     def _wrap_scroll(self, content: QWidget) -> QScrollArea:
         """把内容页包进无边框自适应滚动区，避免较矮或高缩放屏幕压扁控件。
@@ -334,7 +379,7 @@ class LauncherWindow(QWidget):
             [label for _, label in MANUAL_INFERENCE_OPTIONS], quick_card,
         )
         self.seg_home_inference.index_changed.connect(self._owner.on_manual_inference_changed)
-        self.row_home_inference = quick_card.add_setting_row(
+        quick_card.add_setting_row(
             "手动检测方式",
             "拼图检测会放大手牌与出牌区，推荐开启；自动布局始终使用整图检测",
             self.seg_home_inference,
@@ -343,7 +388,6 @@ class LauncherWindow(QWidget):
         self.seg_home_trigger = SegmentedControl(
             [label for _, label in OPENING_TRIGGER_OPTIONS], quick_card,
         )
-        self.seg_home_trigger.index_changed.connect(self._owner.on_opening_trigger_changed)
         quick_card.add_setting_row(
             "开局触发方式",
             "仅底牌：底牌出现即开局并扣手牌；仅手牌：无视底牌，手牌稳定直接扣除并自动补扣增牌",
@@ -360,12 +404,10 @@ class LauncherWindow(QWidget):
         layout.setContentsMargins(26, 18, 26, 22)
         layout.setSpacing(16)
 
-        # 卡片 1：识别与模型
         infer_card = SettingsCard("识别与模型", page)
         self.seg_general_trigger = SegmentedControl(
             [label for _, label in OPENING_TRIGGER_OPTIONS], infer_card,
         )
-        self.seg_general_trigger.index_changed.connect(self._owner.on_opening_trigger_changed)
         infer_card.add_setting_row(
             "开局触发",
             "仅底牌适合标准斗地主；底牌过小难识别时切换“仅手牌”",
@@ -392,7 +434,6 @@ class LauncherWindow(QWidget):
         )
         layout.addWidget(infer_card)
 
-        # 卡片 2：悬浮窗外观
         appearance_card = SettingsCard("悬浮窗外观", page)
         self.seg_arrangement = SegmentedControl(
             [label for _, label in PANEL_ARRANGEMENT_OPTIONS], appearance_card,
@@ -408,7 +449,7 @@ class LauncherWindow(QWidget):
         self.switch_topmost.value_changed.connect(self._owner.on_always_on_top_changed)
         appearance_card.add_setting_row(
             "窗口置顶",
-            "让记牌器悬浮在游戏窗口上方，关闭本配置中心后自动生效",
+            "记牌器悬浮条与实时预览窗保持显示在游戏窗口最上方",
             self.switch_topmost,
         )
 
@@ -437,10 +478,8 @@ class LauncherWindow(QWidget):
         )
         layout.addWidget(appearance_card)
 
-        # 卡片 3：启动行为
         startup_card = SettingsCard("启动行为", page)
         self.switch_skip_general = SwitchControl("跳过配置大厅", startup_card)
-        self.switch_skip_general.value_changed.connect(self._on_skip_launcher_changed)
         startup_card.add_setting_row(
             "下次启动跳过配置大厅",
             "已有有效布局时，启动程序直接进入悬浮记牌器；随时可点左上角齿轮返回本页",
@@ -627,8 +666,11 @@ class LauncherWindow(QWidget):
         project_url = "https://github.com/hey-three/han-card-tracker"
         guide_url = project_url + "/blob/main/docs/%E4%BD%BF%E7%94%A8%E8%AF%B4%E6%98%8E.md"
 
-        def make_link(text: str, href: str) -> QLabel:
+        def make_link(text: str, href: str, object_name: str = "") -> QLabel:
             lbl = QLabel(f'<a href="{href}">{text}</a>', links_card)
+            if object_name:
+                lbl.setObjectName(object_name)
+            lbl.setToolTip(href)
             lbl.setTextFormat(Qt.TextFormat.RichText)
             lbl.setOpenExternalLinks(True)
             lbl.setTextInteractionFlags(Qt.TextInteractionFlag.TextBrowserInteraction)
@@ -636,7 +678,7 @@ class LauncherWindow(QWidget):
 
         links_card.add_setting_row(
             "使用说明", "查看安装步骤、框选技巧与常见问题解答",
-            make_link("打开在线文档 →", guide_url),
+            make_link("打开在线文档 →", guide_url, object_name="AboutUsageGuideLink"),
         )
         links_card.add_setting_row(
             "项目主页", "访问 GitHub 获取最新版本与更新记录",
@@ -687,8 +729,7 @@ class LauncherWindow(QWidget):
                 self.about_brand_mark.set_accent(self._tokens.accent)
             for btn in self._nav_buttons:
                 btn.refresh_icon(self._tokens)
-            for badge in self._status_badges:
-                badge.apply_theme(self._tokens)
+            self.engine_badge.apply_theme(self._tokens)
             fg = QColor(self._tokens.text_primary)
             accent = QColor(self._tokens.accent)
             self.btn_new_manual.setIcon(line_icon("plus", fg))
@@ -825,18 +866,6 @@ class LauncherWindow(QWidget):
         """
         self._owner.on_auto_layout_clicked(self, layout_name)
 
-    def _on_skip_launcher_changed(self, value: int) -> None:
-        """保存「下次启动跳过配置大厅」偏好并保持底栏与常规页同步。
-
-        Args:
-            value: 0 或 1 开关值。
-        """
-        if value in (0, 1):
-            enabled = bool(value)
-            self.switch_skip_footer.set_checked_silently(enabled)
-            self.switch_skip_general.set_checked_silently(enabled)
-            self._owner.on_skip_launcher_changed(value)
-
     def _on_diag_disk_edited(self) -> None:
         """提交编辑后的诊断磁盘上限。"""
         val = self.spin_diag_disk.value()
@@ -896,24 +925,15 @@ class LauncherWindow(QWidget):
             self.lbl_engine_hint.setText("识别引擎已停止")
             self.btn_restart_worker.show()
 
-    def set_diagnostic_status(self, status: dict[str, object]) -> None:
-        """保留诊断状态接口兼容，不在高级页底部展示额外状态文字行。
-
-        Args:
-            status: 推理进程回传的诊断纯数据状态字典。
-        """
-        _ = status
-
     def refresh_layout_list(self, selected_name: str | None = None) -> None:
-        """兼容协调器刷新接口：重建首页布局卡片并同步手动检测方式可用性。
+        """重建首页布局卡片并同步手动检测方式可用性。
 
         Args:
             selected_name: 可选高亮布局名称（主窗口已维护 ``layout_name``）。
         """
         self._rebuild_layout_cards()
         cfg = settings.WINDOW_LAYOUTS.get(selected_name or self._owner.layout_name, {})
-        is_manual = cfg.get("mode", "manual") != "auto"
-        self.seg_home_inference.setEnabled(is_manual)
+        self.seg_home_inference.setEnabled(cfg.get("mode", "manual") != "auto")
 
     def refresh_from_settings(self) -> None:
         """将当前已确认的运行设置无副作用地同步到全部五个页面控件。"""
@@ -922,16 +942,14 @@ class LauncherWindow(QWidget):
 
         trigger = str(owner.settings_controller.value_for_display("opening_trigger", settings.OPENING_TRIGGER))
         trigger_idx = int(trigger == "hand_only")
-        self.seg_home_trigger.set_current_index_silently(trigger_idx)
-        self.seg_general_trigger.set_current_index_silently(trigger_idx)
+        for ctrl in self._trigger_mirrors:
+            ctrl.set_current_index_silently(trigger_idx)
 
         self.seg_home_inference.set_current_index_silently(0 if settings.PACKED_INFERENCE else 1)
         self.seg_arrangement.set_current_index_silently(int(settings.PANEL_ARRANGEMENT == "horizontal"))
-
-        if not settings.CPU_ONLY_BUILD:
-            self.seg_device.set_current_index_silently(1 if settings.DEVICE_CHOICE == "cuda" else 0)
-        else:
-            self.seg_device.set_current_index_silently(0)
+        self.seg_device.set_current_index_silently(
+            1 if (not settings.CPU_ONLY_BUILD and settings.DEVICE_CHOICE == "cuda") else 0
+        )
 
         self._set_combo_safely(self.combo_model, self.combo_model.findText(settings.YOLO_MODEL_NAME or ""))
         self._set_combo_safely(
@@ -959,8 +977,8 @@ class LauncherWindow(QWidget):
         self.switch_played.set_checked_silently(bool(settings.SHOW_PLAYED_CARDS))
         self.switch_status.set_checked_silently(bool(settings.SHOW_LAYOUT_STATUS))
         self.switch_timing.set_checked_silently(bool(settings.SHOW_TIMING))
-        self.switch_skip_footer.set_checked_silently(bool(settings.SKIP_LAUNCHER))
-        self.switch_skip_general.set_checked_silently(bool(settings.SKIP_LAUNCHER))
+        for ctrl in self._skip_mirrors:
+            ctrl.set_checked_silently(bool(settings.SKIP_LAUNCHER))
         self.switch_preview.set_checked_silently(bool(owner._preview_requested))
         self.switch_debug.set_checked_silently(bool(settings.DEBUG_MODE))
         self.switch_diagnostics.set_checked_silently(

@@ -18,7 +18,7 @@ import yaml
 
 from config import settings
 from config.store import read_config
-from ui.layout_editor_dialog import LayoutEditorDialog
+from ui.dialogs.layout_editor_dialog import LayoutEditorDialog
 from utils.layout_editor.coord import REGION_KEYS, sanitize_pixel_rect
 
 
@@ -47,7 +47,7 @@ class LayoutDraftTests(unittest.TestCase):
         self.enterContext(patch.object(settings, 'CONFIG_PATH', str(self.path)))
         self.enterContext(patch.object(settings, 'WINDOW_LAYOUTS', deepcopy(layouts)))
         self.enterContext(patch.object(settings, 'CURRENT_LAYOUT', '甲'))
-        self.enterContext(patch('ui.layout_editor_dialog.list_visible_window_titles', return_value=['Game', 'Other']))
+        self.enterContext(patch('ui.dialogs.layout_editor_dialog.list_visible_window_titles', return_value=['Game', 'Other']))
         self.editor = LayoutEditorDialog(initial_layout_name='乙')
         self.enterContext(patch.object(self.editor, '_send_app_windows_to_bottom'))
         self.enterContext(patch.object(self.editor, '_restore_app_windows_after_capture'))
@@ -73,7 +73,7 @@ class LayoutDraftTests(unittest.TestCase):
         Args:
             size: 原图尺寸。
         """
-        with patch('ui.layout_editor_dialog.capture_window_by_title', return_value=Image.new('RGB', size)):
+        with patch('ui.dialogs.layout_editor_dialog.capture_window_by_title', return_value=Image.new('RGB', size)):
             self.editor._capture_window()
 
     def change_hand(self) -> None:
@@ -87,7 +87,7 @@ class LayoutDraftTests(unittest.TestCase):
         """乙同名保存确实更新磁盘和内存，甲及当前布局选择不被提前修改。"""
         self.capture()
         self.change_hand()
-        with patch('ui.layout_editor_dialog.QMessageBox.question') as question:
+        with patch('ui.dialogs.layout_editor_dialog.QMessageBox.question') as question:
             self.editor._save_layout()
         question.assert_not_called()
         config = read_config(str(self.path))
@@ -110,7 +110,7 @@ class LayoutDraftTests(unittest.TestCase):
         self.capture()
         self.change_hand()
         self.editor._save_layout()
-        with patch('ui.layout_editor_dialog.capture_window_by_title') as capture:
+        with patch('ui.dialogs.layout_editor_dialog.capture_window_by_title') as capture:
             reopened = LayoutEditorDialog(initial_layout_name='乙')
             self.addCleanup(self.dispose_editor, reopened)
             capture.assert_not_called()
@@ -156,8 +156,8 @@ class LayoutDraftTests(unittest.TestCase):
         self.capture()
         self.change_hand()
         before = self.editor.canvas.get_rects()
-        with patch('ui.layout_editor_dialog.capture_window_by_title', side_effect=OSError('capture failed')), \
-                patch('ui.layout_editor_dialog.QMessageBox.warning') as warning:
+        with patch('ui.dialogs.layout_editor_dialog.capture_window_by_title', side_effect=OSError('capture failed')), \
+                patch('ui.dialogs.layout_editor_dialog.QMessageBox.warning') as warning:
             self.editor._capture_window()
         self.assertEqual(self.editor.canvas.get_rects(), before)
         self.assertFalse(self.editor._capturing)
@@ -174,8 +174,8 @@ class LayoutDraftTests(unittest.TestCase):
         rects = self.editor.canvas.get_rects()
         del rects['landlord_cards']
         self.editor.canvas.set_rects(rects)
-        with patch('ui.layout_editor_dialog.save_layout') as save, \
-                patch('ui.layout_editor_dialog.QMessageBox.warning') as warning:
+        with patch('ui.dialogs.layout_editor_dialog.save_layout') as save, \
+                patch('ui.dialogs.layout_editor_dialog.QMessageBox.warning') as warning:
             self.editor._save_layout()
         save.assert_not_called()
         warning.assert_called_once()
@@ -186,8 +186,8 @@ class LayoutDraftTests(unittest.TestCase):
         settings.WINDOW_LAYOUTS['自动甲'] = {'mode': 'auto', 'window_title': 'Game', 'layout': {}}
         self.capture()
         self.editor.edit_layout_name.setText('自动甲')
-        with patch('ui.layout_editor_dialog.save_layout') as save, \
-                patch('ui.layout_editor_dialog.QMessageBox.warning') as warning:
+        with patch('ui.dialogs.layout_editor_dialog.save_layout') as save, \
+                patch('ui.dialogs.layout_editor_dialog.QMessageBox.warning') as warning:
             self.editor._save_layout()
         save.assert_not_called()
         warning.assert_called_once()
@@ -199,7 +199,7 @@ class LayoutDraftTests(unittest.TestCase):
             colors = [(10, 0, 0), (20, 0, 0), (30, 0, 0), (40, 0, 0), (50, 0, 0), (60, 0, 0)]
             for idx, color in enumerate(colors):
                 with patch(
-                    'ui.layout_editor_dialog.capture_window_by_title',
+                    'ui.dialogs.layout_editor_dialog.capture_window_by_title',
                     return_value=Image.new('RGB', (1000, 600), color),
                 ):
                     self.editor._capture_window()
@@ -225,7 +225,7 @@ class LayoutDraftTests(unittest.TestCase):
 
             # 保存后重新打开编辑器，保留的 5 张图全部可切换且五区齐全
             self.editor._save_layout()
-            with patch('ui.layout_editor_dialog.capture_window_by_title') as capture:
+            with patch('ui.dialogs.layout_editor_dialog.capture_window_by_title') as capture:
                 reopened = LayoutEditorDialog(initial_layout_name='乙')
                 self.addCleanup(self.dispose_editor, reopened)
                 capture.assert_not_called()
@@ -243,7 +243,7 @@ class LayoutDraftTests(unittest.TestCase):
         colors = [(10, 0, 0), (20, 0, 0), (30, 0, 0)]
         for color in colors:
             with patch(
-                'ui.layout_editor_dialog.capture_window_by_title',
+                'ui.dialogs.layout_editor_dialog.capture_window_by_title',
                 return_value=Image.new('RGB', (1000, 600), color),
             ):
                 self.editor._capture_window()
@@ -279,7 +279,7 @@ class LayoutDraftTests(unittest.TestCase):
         self.enterContext(patch.object(new_editor, '_restore_app_windows_after_capture'))
         self.assertIsNone(new_editor._captured_image)
         with patch(
-            'ui.layout_editor_dialog.capture_window_by_title',
+            'ui.dialogs.layout_editor_dialog.capture_window_by_title',
             return_value=Image.new('RGB', (1000, 600), (40, 80, 120)),
         ) as capture:
             new_editor.combo_window_title.activated.emit(0)

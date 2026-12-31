@@ -38,7 +38,7 @@ def looks_like_resource_root(base_dir: str) -> bool:
     """
     expected_files = (
         ("yolo", "weights"),
-        ("ui", "ui.qss"),
+        ("ui", "theme", "ui.qss"),
         ("config", "config.yaml"),
     )
     return any(os.path.exists(os.path.join(base_dir, *parts)) for parts in expected_files)

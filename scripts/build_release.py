@@ -51,10 +51,10 @@ def prepare_inputs(directory: Path) -> list[dict[str, object]]:
     models = sorted((ROOT/'yolo/weights').glob('*/best.pt'))
     if not models:
         raise ValueError('没有可发布的best.pt')
-    for name in ('config/games', 'ui', 'images', 'yolo/weights'):
+    for name in ('config/games', 'ui/theme', 'images', 'yolo/weights'):
         (directory/name).mkdir(parents=True, exist_ok=True)
     shutil.copy2(ROOT/'images/QR.png', directory/'images/QR.png')
-    shutil.copy2(ROOT/'ui/ui.qss', directory/'ui/ui.qss')
+    shutil.copy2(ROOT/'ui/theme/ui.qss', directory/'ui/theme/ui.qss')
     shutil.copy2(ROOT/'config/games/doudizhu.yaml', directory/'config/games/doudizhu.yaml')
     from utils.layout_editor.coord import DEFAULT_MANUAL_LAYOUT_TEMPLATE
     default_manual = {k: list(v) for k, v in DEFAULT_MANUAL_LAYOUT_TEMPLATE.items()}

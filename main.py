@@ -3,9 +3,9 @@ import multiprocessing
 from PySide6.QtWidgets import QApplication
 from PySide6.QtGui import QFont
 from PySide6.QtCore import qInstallMessageHandler
-from ui.launcher_window import LauncherWindow
-from ui.main_window import CardUI
-from ui.styles import load_qss
+from ui.theme.styles import load_qss
+from ui.windows.launcher_window import LauncherWindow
+from ui.windows.tracker_window import CardUI
 import config.settings as settings
 from config.settings import QSS_PATH
 

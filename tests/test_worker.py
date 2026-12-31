@@ -11,7 +11,7 @@ from PySide6.QtWidgets import QApplication
 
 from core.inference_process import InferenceWorker
 from core.inference_protocol import Response
-from ui.settings_controller import SettingsController
+from ui.controllers.settings_sync import SettingsController
 
 
 class WorkerTests(unittest.TestCase):

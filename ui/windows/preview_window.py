@@ -1,12 +1,16 @@
-"""YOLO 实际输入预览窗口，兼容旧区域标注接口。"""
+# -*- coding: utf-8 -*-
+"""YOLO 实际输入预览窗口，兼容原图区域框与拼图裁片名称标注。"""
+
+from __future__ import annotations
 
 from collections.abc import Mapping
 
 from PySide6.QtCore import QRect, Qt
-from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QResizeEvent, QPixmap
+from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap, QResizeEvent
 from PySide6.QtWidgets import QDialog, QLabel, QSizePolicy, QVBoxLayout, QWidget
+
 from core.layout.preview_regions import PACKED_PREVIEW_PREFIX, SEARCH_PREVIEW_PREFIX
-from ui.window_metrics import COMPACT_WINDOW_WIDTH
+from ui.theme.styles import COMPACT_WINDOW_WIDTH
 
 
 class ScreenshotPreviewLabel(QLabel):
@@ -23,11 +27,20 @@ class ScreenshotPreviewLabel(QLabel):
         "opponent_left": QColor("#ff9638"),
         "opponent_right": QColor("#ec68ff"),
     }
-    REGION_LABELS = {'opponent_left': '上', 'opponent_right': '下', 'player_played': '本',
-                     'landlord_cards': '底', 'player_hand': '手'}
+    REGION_LABELS = {
+        'opponent_left': '上',
+        'opponent_right': '下',
+        'player_played': '本',
+        'landlord_cards': '底',
+        'player_hand': '手',
+    }
 
     def __init__(self, parent: QDialog) -> None:
-        """创建用于呈现截图的标签。"""
+        """创建用于呈现截图的标签。
+
+        Args:
+            parent: 所属预览窗口。
+        """
         super().__init__(parent)
         self._source_pixmap = QPixmap()
         self._regions: dict[str, tuple[float, float, float, float]] = {}
@@ -44,11 +57,11 @@ class ScreenshotPreviewLabel(QLabel):
         regions: Mapping[str, tuple[float, float, float, float]] | None = None,
         region_labels: Mapping[str, str] | None = None,
     ) -> None:
-        """保留未标注的原始JPEG副本，标注只在当前预览尺寸上绘制。
+        """保留未标注的原始 JPEG 副本，标注只在当前预览尺寸上绘制。
 
         Args:
             image_data: 推理进程传来的 JPEG 编码截图。
-            regions: 原图牌区或带packed前缀的裁片归一化边界。
+            regions: 原图牌区或带 packed 前缀的裁片归一化边界。
             region_labels: 区域键到可读名称的映射。
         """
         image = QImage()
@@ -88,14 +101,16 @@ class ScreenshotPreviewLabel(QLabel):
             painter.setBrush(Qt.BrushStyle.NoBrush)
             if not packed:
                 painter.drawRect(QRect(x1, y1, x2 - x1, y2 - y1))
-            label = ' / '.join(self.REGION_LABELS.get(name, self._region_labels.get(name, name))
-                               for name in region_key.split('+'))
-            available = max(0, min(x2-x1 if packed else pixmap.width()-x1, pixmap.width())-12)
+            label = ' / '.join(
+                self.REGION_LABELS.get(name, self._region_labels.get(name, name))
+                for name in region_key.split('+')
+            )
+            available = max(0, min(x2 - x1 if packed else pixmap.width() - x1, pixmap.width()) - 12)
             label = painter.fontMetrics().elidedText(label, Qt.TextElideMode.ElideRight, available)
             text_width = painter.fontMetrics().horizontalAdvance(label) + 12
             text_height = painter.fontMetrics().height() + 6
             label_x = min(x1, max(0, pixmap.width() - text_width))
-            label_y = min(y1 if packed else max(0, y1-text_height), max(0, pixmap.height()-text_height))
+            label_y = min(y1 if packed else max(0, y1 - text_height), max(0, pixmap.height() - text_height))
             background = QColor(color)
             background.setAlpha(220)
             painter.fillRect(QRect(label_x, label_y, text_width, text_height), background)
@@ -120,7 +135,11 @@ class ScreenshotPreviewLabel(QLabel):
         self.setText(message)
 
     def resizeEvent(self, event: QResizeEvent) -> None:
-        """窗口尺寸变化后重新缩放当前截图。"""
+        """窗口尺寸变化后重新缩放当前截图。
+
+        Args:
+            event: Qt 尺寸变化事件。
+        """
         super().resizeEvent(event)
         self._refresh_pixmap()
 
@@ -129,7 +148,8 @@ class ScreenshotPreviewLabel(QLabel):
         available = self.contentsRect().size()
         if not self._source_pixmap.isNull() and available.width() > 0 and available.height() > 0:
             pixmap = self._source_pixmap.scaled(
-                available, Qt.AspectRatioMode.KeepAspectRatio,
+                available,
+                Qt.AspectRatioMode.KeepAspectRatio,
                 Qt.TransformationMode.SmoothTransformation,
             )
             self._draw_regions(pixmap)

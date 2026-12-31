@@ -61,7 +61,7 @@ RESOURCE_DIR = _resolve_resource_dir()
 CONFIG_PATH = os.path.join(BASE_DIR, 'config', 'config.yaml')
 DEFAULT_CONFIG_PATH = os.path.join(RESOURCE_DIR, 'config', 'config.yaml')
 YOLO_WEIGHTS_DIR = os.path.join(RESOURCE_DIR, 'yolo', 'weights')
-QSS_PATH = os.path.join(RESOURCE_DIR, 'ui', 'ui.qss')
+QSS_PATH = os.path.join(RESOURCE_DIR, 'ui', 'theme', 'ui.qss')
 GAMES_DIR = os.path.join(RESOURCE_DIR, 'config', 'games')
 
 

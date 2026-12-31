@@ -19,9 +19,9 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 from config import settings
 from config.store import read_config
 from core.inference_process import InferenceWorker
-from ui.fluent_widgets import DARK_TOKENS, LIGHT_TOKENS, build_launcher_stylesheet
-from ui.launcher_window import LauncherWindow
-from ui.main_window import CardUI
+from ui.theme.tokens import DARK_TOKENS, LIGHT_TOKENS, build_launcher_stylesheet
+from ui.windows.launcher_window import LauncherWindow
+from ui.windows.tracker_window import CardUI
 from utils.layout_editor.coord import DEFAULT_MANUAL_LAYOUT_TEMPLATE
 
 
@@ -132,7 +132,7 @@ class LauncherTests(unittest.TestCase):
             self.window.layout_name = settings.PLACEHOLDER_LAYOUT_NAME
             self.launcher.refresh_from_settings()
             self.assertFalse(self.launcher.onboarding_banner.isHidden())
-            with patch("ui.launcher_window.QMessageBox.question", return_value=QMessageBox.StandardButton.No) as ask:
+            with patch("ui.windows.launcher_window.QMessageBox.question", return_value=QMessageBox.StandardButton.No) as ask:
                 self.launcher.btn_start_tracking.click()
                 ask.assert_called_once()
             self.assertFalse(self.window._tracking_started)

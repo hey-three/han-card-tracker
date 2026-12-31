@@ -1,4 +1,7 @@
+# -*- coding: utf-8 -*-
 """协调设置应用：子进程确认成功后，主进程才保存并刷新 UI。"""
+
+from __future__ import annotations
 
 from collections.abc import Callable
 
@@ -12,6 +15,7 @@ class SettingsController(QObject):
 
     Attributes:
         failed: 设置操作失败的说明。
+        applied: 设置保存与刷新完成后发射。
         worker: 推理服务。
         _pending: 请求编号到保存、刷新回调及可选设置草稿的映射。
     """
@@ -28,15 +32,20 @@ class SettingsController(QObject):
         """
         super().__init__(parent)
         self.worker = worker
-        self._pending: dict[int, tuple[Callable[[], None], Callable[[], None] | None,
-                                      tuple[str, object] | None]] = {}
+        self._pending: dict[
+            int,
+            tuple[Callable[[], None], Callable[[], None] | None, tuple[str, object] | None],
+        ] = {}
         worker.command_completed.connect(self._complete)
         worker.state_changed.connect(self._on_state_changed)
 
     def apply(
-        self, save: Callable[[], None], request: Callable[[], int | None] | None = None,
+        self,
+        save: Callable[[], None],
+        request: Callable[[], int | None] | None = None,
         after: Callable[[], None] | None = None,
-        *, setting: tuple[str, object] | None = None,
+        *,
+        setting: tuple[str, object] | None = None,
     ) -> bool:
         """应用设置；服务故障时允许先修正保存值，供手动重启使用。
 
@@ -72,8 +81,9 @@ class SettingsController(QObject):
         Args:
             key: 持久化设置字段名。
             confirmed: 已确认保存的值。
+
         Returns:
-            该项最后一次在途请求的期望值；无在途请求时为confirmed。
+            该项最后一次在途请求的期望值；无在途请求时为 ``confirmed``。
         """
         for _, _, setting in reversed(self._pending.values()):
             if setting is not None and setting[0] == key:

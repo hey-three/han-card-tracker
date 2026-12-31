@@ -1,4 +1,7 @@
+# -*- coding: utf-8 -*-
 """标题栏布局提示的展示压缩，不改变后台定位或记牌状态。"""
+
+from __future__ import annotations
 
 
 def compact_layout_status(message: str) -> str:
@@ -6,10 +9,12 @@ def compact_layout_status(message: str) -> str:
 
     Args:
         message: 后端的完整状态信息。
+
     Returns:
         简短状态文字；空消息仍为空。
+
     Raises:
-        TypeError: message不是字符串。
+        TypeError: ``message`` 不是字符串。
     """
     if not isinstance(message, str):
         raise TypeError('布局状态必须为字符串')

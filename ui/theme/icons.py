@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """适配明暗主题的统一细线操作图标，不使用带颜色或实心系统贴图。"""
 
 from __future__ import annotations
@@ -52,8 +53,8 @@ def line_icon(name: str, color: QColor) -> QIcon:
         if name == 'settings':
             for tooth in range(8):
                 for segment, (offset, radius) in enumerate(((-.38, 7.), (-.21, 7.), (-.15, 9.), (.15, 9.), (.21, 7.), (.38, 7.))):
-                    angle = tooth*math.pi/4+offset*math.pi/4
-                    point = QPointF(12+radius*math.cos(angle), 12+radius*math.sin(angle))
+                    angle = tooth * math.pi / 4 + offset * math.pi / 4
+                    point = QPointF(12 + radius * math.cos(angle), 12 + radius * math.sin(angle))
                     if tooth == 0 and segment == 0:
                         path.moveTo(point)
                     else:
@@ -71,7 +72,7 @@ def line_icon(name: str, color: QColor) -> QIcon:
             path.lineTo(8, 19)
             path.closeSubpath()
         elif name == 'reset':
-            painter.drawArc(QRectF(4., 4., 16., 16.), 40*16, 300*16)
+            painter.drawArc(QRectF(4., 4., 16., 16.), 40 * 16, 300 * 16)
             path.moveTo(18, 3)
             path.lineTo(18, 7)
             path.lineTo(14, 7)

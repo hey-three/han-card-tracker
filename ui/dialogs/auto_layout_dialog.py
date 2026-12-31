@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 """自动布局的紧凑命名窗口，只编辑草稿，不直接写盘或切换推理。"""
 
 from __future__ import annotations
@@ -6,8 +7,16 @@ from collections.abc import Sequence
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
-    QComboBox, QDialog, QDialogButtonBox, QFormLayout, QLabel, QLineEdit,
-    QMessageBox, QSizePolicy, QVBoxLayout, QWidget,
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QFormLayout,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QSizePolicy,
+    QVBoxLayout,
+    QWidget,
 )
 
 from config import settings
@@ -22,15 +31,18 @@ class AutoLayoutDialog(QDialog):
     """
 
     def __init__(
-        self, titles: Sequence[str], parent: QWidget | None = None, *,
+        self,
+        titles: Sequence[str],
+        parent: QWidget | None = None,
+        *,
         initial_layout_name: str | None = None,
     ) -> None:
         """创建命名表单，已有布局允许保留当前未运行的目标窗口。
 
         Args:
             titles: 当前可选游戏窗口的完整标题。
-            parent: 所属设置窗口。
-            initial_layout_name: 已保存的自动布局名称；None表示新建。
+            parent: 所属宿主窗口。
+            initial_layout_name: 已保存的自动布局名称；None 表示新建。
         """
         super().__init__(parent)
         self.setWindowTitle('编辑自动布局' if initial_layout_name else '新建自动布局')

@@ -1,5 +1,4 @@
 # -*- coding: utf-8 -*-
-
 """主窗口标题栏控件，提供应用操作图标和运行状态标题。"""
 
 from __future__ import annotations
@@ -11,16 +10,18 @@ import sys
 from PySide6.QtCore import QEvent, QSize, Qt
 from PySide6.QtGui import QMouseEvent, QPainter, QPalette, QPaintEvent
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSizePolicy, QToolButton, QWidget
-from ui.icons import line_icon
+
+from ui.theme.icons import line_icon
 
 
 def native_caption_button_width(window: QWidget) -> int:
-    """读取Windows原生窗口按钮总宽度，转换为Qt逻辑像素。
+    """读取 Windows 原生窗口按钮总宽度，转换为 Qt 逻辑像素。
 
     Args:
         window: 已创建窗口句柄的主窗口。
+
     Returns:
-        最小化、最大化和关闭按钮的总宽度；非Windows平台或查询失败时返回0。
+        最小化、最大化和关闭按钮的总宽度；非 Windows 平台或查询失败时返回 0。
     """
     from PySide6.QtGui import QGuiApplication
 
@@ -37,20 +38,22 @@ def native_caption_button_width(window: QWidget) -> int:
         result = query(int(window.winId()), 5, ctypes.byref(rectangle), ctypes.sizeof(rectangle))
         if result < 0:
             return 0
-        return max(0, math.ceil((rectangle.right-rectangle.left)/window.devicePixelRatioF()))
+        return max(0, math.ceil((rectangle.right - rectangle.left) / window.devicePixelRatioF()))
     except (OSError, AttributeError):
         return 0
 
 
 def clip_native_title_overlay(window: QWidget) -> bool:
-    """让Qt的Windows标题叠加层只显示右侧窗口控制按钮。
+    """让 Qt 的 Windows 标题叠加层只显示右侧窗口控制按钮。
 
     Args:
-        window: 已创建句柄的主窗口，仅处理它自己的_q_titlebar子窗口。
+        window: 已创建句柄的主窗口，仅处理它自己的 ``_q_titlebar`` 子窗口。
+
     Returns:
-        成功设置显示区域时为True，非Windows或尚无叠加层时为False。
+        成功设置显示区域时为 True，非 Windows 或尚无叠加层时为 False。
+
     Raises:
-        TypeError: window不是QWidget。
+        TypeError: ``window`` 不是 ``QWidget``。
     """
     from PySide6.QtGui import QGuiApplication
 
@@ -80,11 +83,11 @@ def clip_native_title_overlay(window: QWidget) -> bool:
         rectangle = wintypes.RECT()
         if not user.GetWindowRect(overlay, ctypes.byref(rectangle)):
             return False
-        width, height = rectangle.right-rectangle.left, rectangle.bottom-rectangle.top
+        width, height = rectangle.right - rectangle.left, rectangle.bottom - rectangle.top
         if width <= 0 or height <= 0:
             return False
-        buttons = math.ceil((max(native_caption_button_width(window), 144)+8)*window.devicePixelRatioF())
-        region = gdi.CreateRectRgn(max(0, width-buttons), 0, width, height)
+        buttons = math.ceil((max(native_caption_button_width(window), 144) + 8) * window.devicePixelRatioF())
+        region = gdi.CreateRectRgn(max(0, width - buttons), 0, width, height)
         if not region:
             return False
         # 成功后区域归Windows所有；只有失败时才由应用释放GDI对象。
@@ -103,7 +106,7 @@ class ElidingCaption(QLabel):
         """允许标题横向缩短，保持文字行高。
 
         Returns:
-            宽度可缩小到0的最小尺寸。
+            宽度可缩小到 0 的最小尺寸。
         """
         return QSize(0, super().minimumSizeHint().height())
 
@@ -111,7 +114,7 @@ class ElidingCaption(QLabel):
         """按实际可用宽度绘制省略后的标题。
 
         Args:
-            event: Qt绘制事件。
+            event: Qt 绘制事件。
         """
         painter = QPainter(self)
         painter.setPen(self.palette().color(QPalette.ColorRole.WindowText))
@@ -124,7 +127,7 @@ class MainTitleBar(QWidget):
     """显示设置、暂停/继续、重置图标和窗口标题。
 
     Attributes:
-        settings_button: 打开设置对话框的无文字图标按钮。
+        settings_button: 打开配置中心的无文字图标按钮。
         pause_button: 切换暂停和继续的图标按钮。
         reset_button: 重置记牌器的无文字图标按钮。
         caption_label: 显示程序状态与检测耗时的标题。
@@ -144,7 +147,7 @@ class MainTitleBar(QWidget):
 
         Args:
             parent: 主窗口中央部件。
-            on_settings_clicked: 打开设置页的回调。
+            on_settings_clicked: 打开配置中心的回调。
             on_pause_clicked: 暂停或恢复检测的回调。
             on_reset_clicked: 重置记牌器的回调。
             on_restart_clicked: 可选的识别服务重启回调，省略时不启用入口。
@@ -201,10 +204,10 @@ class MainTitleBar(QWidget):
 
         Args:
             tooltip: 鼠标悬停时显示的操作说明。
-            callback: 按钮触发的操作；None时禁用入口。
+            callback: 按钮触发的操作；None 时禁用入口。
 
         Returns:
-            QToolButton: 按回调是否存在启用的图标按钮。
+            按回调是否存在启用的图标按钮。
         """
         button = QToolButton(self)
         button.setObjectName("MainTitleBarAction")
@@ -233,7 +236,7 @@ class MainTitleBar(QWidget):
         """根据检测状态切换暂停与继续图标。
 
         Args:
-            paused: True表示检测已暂停，应显示继续图标；False表示检测运行中。
+            paused: True 表示检测已暂停，应显示继续图标；False 表示检测运行中。
         """
         self._paused = paused
         self._refresh_icons()
@@ -253,7 +256,7 @@ class MainTitleBar(QWidget):
         """明暗主题或样式变化后同步图标颜色。
 
         Args:
-            event: Qt主题变化事件。
+            event: Qt 主题变化事件。
         """
         super().changeEvent(event)
         if event.type() in (QEvent.Type.PaletteChange, QEvent.Type.ApplicationPaletteChange, QEvent.Type.StyleChange):
@@ -267,7 +270,7 @@ class MainTitleBar(QWidget):
             text: 简短布局状态；空字符串隐藏。
             detail: 完整的后台状态信息。
         """
-        self.status_label.setText('· '+text if text else '')
+        self.status_label.setText('· ' + text if text else '')
         self.status_label.setToolTip(detail)
         self.status_label.setAccessibleDescription(detail)
         self.status_label.setVisible(bool(text))
@@ -279,8 +282,8 @@ class MainTitleBar(QWidget):
             width: 右侧保留宽度，单位为 Qt 逻辑像素。
 
         Raises:
-            TypeError: width不是整数。
-            ValueError: width小于0。
+            TypeError: ``width`` 不是整数。
+            ValueError: ``width`` 小于 0。
         """
         if not isinstance(width, int):
             raise TypeError("width必须是整数")

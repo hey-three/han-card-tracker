@@ -17,7 +17,7 @@ from PySide6.QtWidgets import QApplication
 
 from config import settings
 from core.inference_process import InferenceWorker
-from ui.main_window import CardUI
+from ui.windows.tracker_window import CardUI
 
 
 @unittest.skipUnless(sys.platform == 'win32' and os.environ.get('QT_QPA_PLATFORM') == 'windows',
@@ -41,7 +41,7 @@ class NativeTitleBarTests(unittest.TestCase):
         self.enterContext(patch.object(CardUI, 'on_settings_clicked', self.record_settings))
         self.enterContext(patch.object(CardUI, 'on_reset_clicked', self.record_reset))
         self.window = CardUI()
-        self.window.setStyleSheet(Path('ui/ui.qss').read_text(encoding='utf-8'))
+        self.window.setStyleSheet(Path('ui/theme/ui.qss').read_text(encoding='utf-8'))
         self.window.show()
         self.app.processEvents()
         self.user = ctypes.WinDLL('user32')

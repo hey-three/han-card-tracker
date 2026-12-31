@@ -13,11 +13,11 @@ from PySide6.QtGui import QPainter
 from PySide6.QtWidgets import QApplication, QWidget
 
 from core.layout.auto_layout import AutoLayoutAnalyzer, CardBox
-from ui.window_metrics import COMPACT_WINDOW_WIDTH
+from ui.theme.styles import COMPACT_WINDOW_WIDTH
 from core.packing.frame_packing import PackingPlan, Tile
 from core.layout.preview_regions import preview_regions
 from core.packing.square_packing import make_rect_plan
-from ui.screenshot_preview import ScreenshotPreviewDialog
+from ui.windows.preview_window import ScreenshotPreviewDialog
 
 
 class PreviewRegionTests(unittest.TestCase):

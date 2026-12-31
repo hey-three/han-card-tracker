@@ -65,8 +65,8 @@ def verify_bundle(report: Path, device: str) -> int:
         from PySide6.QtGui import QFont, QPixmap
         from PySide6.QtWidgets import QApplication, QLabel
         from config import settings
-        from ui.main_window import CardUI
-        from ui.settings_dialog import SettingsDialog
+        from ui.windows.launcher_window import LauncherWindow
+        from ui.windows.tracker_window import CardUI
         settings.apply_runtime_settings({'DEVICE_CHOICE': device})
         app = QApplication.instance() or QApplication([])
         font = QFont('Microsoft YaHei', 9)
@@ -89,19 +89,19 @@ def verify_bundle(report: Path, device: str) -> int:
         result['worker_state'] = window.worker.state
         if window.worker.state != 'ready':
             raise RuntimeError(f'冻结推理子进程未就绪：{window.worker.state}；{worker_errors}')
-        dialog = SettingsDialog(window)
-        guide = dialog.findChild(QLabel, 'AboutUsageGuideLink')
+        launcher = LauncherWindow(window)
+        guide = launcher.findChild(QLabel, 'AboutUsageGuideLink')
         if guide is None or not guide.openExternalLinks():
             raise RuntimeError('缺少使用说明入口')
         if QPixmap(str(Path(settings.RESOURCE_DIR)/'images/QR.png')).isNull():
             raise RuntimeError('打包后二维码资源缺失')
         result['cpu_only'] = settings.CPU_ONLY_BUILD
-        result['device_options'] = [dialog.combo_device.itemText(i) for i in range(dialog.combo_device.count())]
+        result['device_options'] = launcher.seg_device.labels
         expected = ['CPU'] if settings.CPU_ONLY_BUILD else ['CPU', 'GPU']
         if result['device_options'] != expected:
             raise RuntimeError('设备选项与打包类型不符')
         result['guide_url'] = guide.toolTip()
-        dialog.close()
+        launcher.close()
         worker_process = window.worker._process
         worker_handle = worker_process._popen if worker_process is not None else None
         window.close()

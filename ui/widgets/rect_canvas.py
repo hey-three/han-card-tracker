@@ -6,8 +6,6 @@
 
 from __future__ import annotations
 
-from typing import Dict, Optional, Tuple
-
 from PIL import Image
 from PIL.ImageQt import ImageQt
 from PySide6.QtCore import QPoint, QSize, Qt, Signal
@@ -37,10 +35,10 @@ class RectCanvas(QLabel):
             parent: 可选的 Qt 父控件。
         """
         super().__init__(parent)
-        self._base_pixmap: Optional[QPixmap] = None
+        self._base_pixmap: QPixmap | None = None
         self._display_scale = 1.0
         self._active_key = REGION_KEYS[0]
-        self._rects: Dict[str, Tuple[int, int, int, int]] = {}
+        self._rects: dict[str, tuple[int, int, int, int]] = {}
         self._drawing = False
         self._start = QPoint()
         self._current = QPoint()
@@ -144,7 +142,7 @@ class RectCanvas(QLabel):
         self._rects = {}
         self._render()
 
-    def set_rects(self, rects: Dict[str, Tuple[int, int, int, int]]) -> None:
+    def set_rects(self, rects: dict[str, tuple[int, int, int, int]]) -> None:
         """批量设置牌区像素矩形并重绘。
 
         Args:

@@ -1,12 +1,10 @@
-/* style.qss
-   UI 样式集中管理：方便维护、方便换主题
+/* ui.qss
+   主悬浮记牌器与布局编辑器全局基础样式表
    -------------------------------------------------
    说明：
    - 牌名 QLabel：objectName = "CardNameLabel"
    - 数量 QLabel：objectName = "CardCountLabel"
    - depleted 状态：dynamicProperty depleted=true/false
-     通过 QSS 属性选择器匹配：
-     QLabel#CardNameLabel[depleted="true"] { ... }
 */
 
 /* 全局默认：统一基础字体 */
@@ -15,37 +13,9 @@ QWidget {
     font-size: 14px;
 }
 
-
 /* 主窗口标题栏与无文字操作图标 */
 QWidget#MainTitleBar {
     background-color: palette(window);
-}
-
-/* 基本设置中的一级布局模式与缩进后的二级配置区 */
-QPushButton#LayoutModeButton {
-    padding: 6px 14px;
-    border: 1px solid palette(mid);
-    border-radius: 6px;
-}
-
-QPushButton#LayoutModeButton:checked {
-    background-color: palette(highlight);
-    color: palette(highlighted-text);
-    border-color: palette(highlight);
-}
-
-QFrame#LayoutModeDetails {
-    border: none;
-}
-
-QGroupBox#LayoutSettingsGroup {
-    background-color: palette(window);
-    border: 1px solid palette(mid);
-    border-radius: 7px;
-}
-
-QLabel#AutoLayoutWindowTitle {
-    padding-left: 4px;
 }
 
 QLabel#MainTitleBarCaption {
