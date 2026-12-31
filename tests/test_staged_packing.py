@@ -136,6 +136,13 @@ class StagedPackingTests(unittest.TestCase):
         from core.vision.detection_filter import resolve_duplicate_detections
         self.assertEqual([card.name for card in resolve_duplicate_detections(cards)[0]], ['A'])
 
+    def test_same_tile_nearby_equal_ranks_are_not_merged(self) -> None:
+        """同一图块里的相邻同点数牌不进入跨块去重。"""
+        plan = PackingPlan((100, 100), [Tile((0, 0, 100, 100), 0, 0)])
+        cards, reason = plan.restore([Detection('A', (10., 10., 30., 40.)), Detection('A', (12., 10., 32., 40.))])
+        self.assertEqual(len(cards), 2)
+        self.assertEqual(reason, '')
+
 
 if __name__ == "__main__":
     unittest.main()

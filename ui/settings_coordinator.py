@@ -225,7 +225,11 @@ class SettingsDialogCoordinator:
             settings_dialog.refresh_layout_list(selected_name=saved_name if apply_saved else owner.layout_name)
         if saved_name and apply_saved and not owner._closing:
             owner.on_layout_changed(saved_name)
-        if not owner._closing and self.settings_dialog is settings_dialog and is_widget_alive(settings_dialog):
+        if (
+            not owner._closing
+            and (self.settings_dialog is settings_dialog or owner._launcher is settings_dialog)
+            and is_widget_alive(settings_dialog)
+        ):
             settings_dialog.show()
             settings_dialog.raise_()
             settings_dialog.activateWindow()
@@ -284,7 +288,11 @@ class SettingsDialogCoordinator:
         title = editor.window_title if accepted else ""
         if is_widget_alive(editor):
             editor.deleteLater()
-        if not owner._closing and self.settings_dialog is settings_dialog and is_widget_alive(settings_dialog):
+        if (
+            not owner._closing
+            and (self.settings_dialog is settings_dialog or owner._launcher is settings_dialog)
+            and is_widget_alive(settings_dialog)
+        ):
             settings_dialog.show()
             settings_dialog.raise_()
             settings_dialog.activateWindow()

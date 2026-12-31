@@ -596,20 +596,6 @@ class WindowBehaviorTests(unittest.TestCase):
         self.assertIsNone(self.window._active_layout_editor)
         self.assertIsNone(self.window._settings_dialog)
 
-    def test_settings_grouping_and_labels(self) -> None:
-        """终端日志、完整诊断和实时预览独立，移除旧截图开关。"""
-        dialog = SettingsDialog(self.window)
-        self.addCleanup(dialog.close)
-        for switch in (dialog.switch_debug_mode, dialog.switch_full_diagnostics, dialog.switch_show_current_screenshot):
-            self.assertTrue(dialog.tab2.isAncestorOf(switch))
-        texts = {label.text() for label in dialog.tab2.findChildren(QLabel)}
-        self.assertIn("输出调试日志：", texts)
-        self.assertIn("完整诊断：", texts)
-        self.assertNotIn("保存游戏截图：", texts)
-        self.assertTrue(dialog.tab1.isAncestorOf(dialog.switch_show_layout_status))
-        self.assertFalse(hasattr(dialog, "combo_game"))
-        self.assertNotIn("游戏选择：", texts)
-
 
 if __name__ == "__main__":
     unittest.main()

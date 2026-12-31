@@ -301,8 +301,8 @@ SHOW_CURRENT_SCREENSHOT = config.get('show_current_screenshot', False)
 LAYOUT_REFERENCE_LIMIT = config.get('layout_reference_limit', 10)
 if type(LAYOUT_REFERENCE_LIMIT) is not int:
     raise TypeError('layout_reference_limit 必须是 int')
-if not 5 <= LAYOUT_REFERENCE_LIMIT <= 10:
-    raise ValueError('layout_reference_limit 必须在 5 到 10 之间')
+if not 5 <= LAYOUT_REFERENCE_LIMIT <= 15:
+    raise ValueError('layout_reference_limit 必须在 5 到 15 之间')
 FULL_DIAGNOSTICS = config.get('full_diagnostics', False)
 DIAGNOSTIC_DISK_GIB = config.get('diagnostic_disk_gib', 1.0)
 
@@ -311,6 +311,12 @@ SHOW_LAYOUT_STATUS = config.get('show_layout_status', True)
 
 # 是否在标题栏显示推理耗时和整轮耗时
 SHOW_TIMING = config.get('show_timing', True)
+
+# 启动时是否跳过配置大厅直接进入记牌器（若尚无有效布局仍强制进入大厅引导）
+SKIP_LAUNCHER = bool(config.get('skip_launcher', False))
+
+# 默认打包占位布局名（无真实框选目标，不视为已完成首次配置）
+PLACEHOLDER_LAYOUT_NAME = "请新建布局"
 
 # 保护拼图仍需真实牌局验证，旧配置默认沿用整图识别。
 PACKED_INFERENCE = config.get('packed_inference', True)  # 手动布局检测方式；自动布局始终整图
@@ -541,6 +547,38 @@ def save_frame_length(frame_length: int) -> None:
         yaml.YAMLError: 序列化失败。
     """
     save_setting("frame_length", frame_length)
+
+
+def has_usable_layout() -> bool:
+    """判断当前是否存在可用于直接开始记牌的有效布局（排除空字典与默认占位布局）。
+
+    Returns:
+        至少存在一个非占位且结构合法的布局时为 True。
+    """
+    if not isinstance(WINDOW_LAYOUTS, Mapping) or not WINDOW_LAYOUTS:
+        return False
+    for name, layout in WINDOW_LAYOUTS.items():
+        if not isinstance(name, str) or not name.strip() or name == PLACEHOLDER_LAYOUT_NAME:
+            continue
+        try:
+            validate_layout(layout)
+            return True
+        except (TypeError, ValueError):
+            continue
+    return False
+
+
+def should_skip_launcher() -> bool:
+    """判断本次启动是否满足跳过配置大厅的条件。
+
+    Returns:
+        仅当用户开启 ``SKIP_LAUNCHER`` 且当前已存在有效可用布局时返回 True。
+    """
+    if not SKIP_LAUNCHER or not has_usable_layout():
+        return False
+    if CURRENT_LAYOUT == PLACEHOLDER_LAYOUT_NAME:
+        return False
+    return bool(CURRENT_LAYOUT and CURRENT_LAYOUT in WINDOW_LAYOUTS)
 
 
 def preferred_layout(mode: str) -> str | None:

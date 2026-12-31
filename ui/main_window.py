@@ -5,7 +5,10 @@
 提供斗地主记牌器的主界面，包括剩余牌统计、出牌显示等功能
 """
 
+from __future__ import annotations
+
 from collections.abc import Callable
+from typing import TYPE_CHECKING
 
 from PySide6.QtCore import QEvent, QMargins, Qt, QTimer, Slot
 from PySide6.QtGui import QCloseEvent, QResizeEvent, QShowEvent
@@ -40,6 +43,9 @@ from utils.layout_editor.service import list_visible_window_titles
 import config.settings as settings
 import time
 
+if TYPE_CHECKING:
+    from ui.launcher_window import LauncherWindow
+
 
 class CardUI(QMainWindow):
     """
@@ -54,9 +60,16 @@ class CardUI(QMainWindow):
     - busy 防抖：上一轮未结束不触发下一轮。
     """
 
-    def __init__(self) -> None:
-        """创建窗口、设置协调器和可恢复的推理服务。"""
+    def __init__(self, *, auto_start_detect: bool = True) -> None:
+        """创建窗口、设置协调器和可恢复的推理服务。
+
+        Args:
+            auto_start_detect: 为 True 时推理就绪后自动开始定时检测；
+                从配置大厅启动时传 False，模型先在后台预热，用户点击“开始记牌”再开跑。
+        """
         super().__init__()
+        self._tracking_started: bool = bool(auto_start_detect)
+        self._launcher: LauncherWindow | None = None
         # QMainWindow自身也会应用安全区；只关闭central_widget的避让仍会下移整行。
         self.setAttribute(Qt.WidgetAttribute.WA_ContentsMarginsRespectsSafeArea, False)
 
@@ -207,7 +220,41 @@ class CardUI(QMainWindow):
         self.worker.layout_status_changed.connect(self.on_layout_status_changed)
         self.worker.start()
         self._apply_panel_arrangement()
+        if self._tracking_started:
+            self._apply_screenshot_preview_visibility()
+
+    def attach_launcher(self, launcher: LauncherWindow) -> None:
+        """绑定现代化配置大厅，接管启动流转与左上角齿轮入口。
+
+        Args:
+            launcher: 顶层配置大厅窗口实例。
+        """
+        self._launcher = launcher
+        launcher.start_tracking_requested.connect(self.enter_tracking_mode)
+        launcher.launcher_hidden.connect(self._on_launcher_hidden)
+        launcher.launcher_exit_requested.connect(self.close)
+        launcher.update_worker_status(self.worker.state, self.worker.is_loading_model)
+
+    def enter_tracking_mode(self) -> None:
+        """从配置大厅进入悬浮记牌器模式，恢复置顶并立刻启动定时检测。"""
+        self._tracking_started = True
+        self._is_settings_open = False
+        if self._launcher is not None and self._is_alive(self._launcher):
+            self._launcher.set_tracking_active(True)
+            self._launcher.hide()
+        self.show()
+        self.raise_()
+        self.activateWindow()
+        self._apply_always_on_top_state(settings.ALWAYS_ON_TOP)
         self._apply_screenshot_preview_visibility()
+        self._start_timer_if_allowed()
+
+    def _on_launcher_hidden(self) -> None:
+        """配置大厅隐藏返回悬浮记牌器后恢复主窗置顶与定时检测。"""
+        self._is_settings_open = False
+        if not self._closing:
+            self._apply_always_on_top_state(settings.ALWAYS_ON_TOP)
+            self._start_timer_if_allowed()
 
     @property
     def _is_settings_open(self) -> bool:
@@ -266,12 +313,31 @@ class CardUI(QMainWindow):
         return is_widget_alive(widget)
 
     def _open_settings(self) -> None:
-        """非模态打开设置窗口：主窗口仍可自由拖动，打开期间临时取消主窗口置顶。"""
+        """打开现代化配置大厅（已绑定时）或回退既有设置对话框，期间临时取消主窗置顶。"""
+        if self._launcher is not None and self._is_alive(self._launcher):
+            for active in (self._active_layout_editor, self._active_auto_layout_dialog):
+                if self._is_alive(active):
+                    assert active is not None
+                    active.show()
+                    active.raise_()
+                    active.activateWindow()
+                    return
+            self._is_settings_open = True
+            self._launcher.set_tracking_active(self._tracking_started)
+            self._launcher.refresh_from_settings()
+            if bool(self.windowFlags() & Qt.WindowType.WindowStaysOnTopHint):
+                self._apply_always_on_top_state(False)
+            self._launcher.show()
+            self._launcher.raise_()
+            self._launcher.activateWindow()
+            return
         self.settings_coordinator.open_settings()
 
     def _refresh_open_settings(self) -> None:
-        """将已确认的运行设置显示到当前设置对话框。"""
+        """将已确认的运行设置显示到当前设置对话框与配置大厅。"""
         self.settings_coordinator.refresh_open_settings()
+        if self._launcher is not None and self._is_alive(self._launcher):
+            self._launcher.refresh_from_settings()
 
     def on_layout_editor_clicked(self, settings_dialog: SettingsDialog, layout_name: str | None = None) -> None:
         """非模态打开布局编辑器，期间临时隐藏设置窗口，关闭后恢复。
@@ -407,8 +473,8 @@ class CardUI(QMainWindow):
             self.worker.touch_time()
 
     def _start_timer_if_allowed(self) -> None:
-        """服务就绪且用户未暂停时启动检测，设置是否打开不影响后台识别。"""
-        if (hasattr(self, "timer") and self.worker.state == "ready"
+        """服务就绪、已进入记牌且用户未暂停时启动检测，设置是否打开不影响后台识别。"""
+        if (hasattr(self, "timer") and self._tracking_started and self.worker.state == "ready"
                 and not self.is_paused and not self.timer.isActive()):
             self.timer.start()
 
@@ -541,7 +607,7 @@ class CardUI(QMainWindow):
         """保存每个手动布局保留的参考截图张数，并裁剪超额的旧参考图。
 
         Args:
-            index: 保留张数下拉选项索引（5～10张）。
+            index: 保留张数下拉选项索引（5～15张）。
         """
         values = settings.LAYOUT_REFERENCE_LIMIT_OPTIONS
         if not 0 <= index < len(values):
@@ -625,6 +691,15 @@ class CardUI(QMainWindow):
             return
         self._apply_always_on_top_state(settings.ALWAYS_ON_TOP, settings_dialog)
 
+    def on_skip_launcher_changed(self, index: int) -> None:
+        """原子保存「下次启动跳过配置大厅直接开始记牌」偏好。
+
+        Args:
+            index: 0 关闭，1 开启。
+        """
+        if index in (0, 1):
+            self._apply_setting("skip_launcher", bool(index))
+
     def on_show_played_cards_changed(self, index: int) -> None:
         """保存成功后切换出牌记录显示。
 
@@ -704,6 +779,8 @@ class CardUI(QMainWindow):
         self._refresh_title_status()
         if self._settings_dialog is not None:
             self._settings_dialog.set_diagnostic_status(status)
+        if self._launcher is not None and self._is_alive(self._launcher):
+            self._launcher.set_diagnostic_status(status)
 
     def on_manual_inference_changed(self, index: int) -> None:
         """后端确认后保存手动布局检测方式，不清空正在进行的牌局。
@@ -984,7 +1061,13 @@ class CardUI(QMainWindow):
         self._preview_requested = settings.SHOW_CURRENT_SCREENSHOT
         self._apply_screenshot_preview_visibility()
         self._refresh_open_settings()
-        parent_widget = self._settings_dialog if self._is_alive(self._settings_dialog) else self
+        if self._launcher is not None and self._is_alive(self._launcher) and self._launcher.isVisible():
+            parent_widget: QWidget = self._launcher
+        elif self._is_alive(self._settings_dialog):
+            assert self._settings_dialog is not None
+            parent_widget = self._settings_dialog
+        else:
+            parent_widget = self
         QMessageBox.warning(parent_widget, "设置未生效", message)
 
     @Slot(bool)
@@ -998,6 +1081,8 @@ class CardUI(QMainWindow):
             self._status_error = ""
         self._apply_timing_visibility()
         self._refresh_title_status()
+        if self._launcher is not None and self._is_alive(self._launcher):
+            self._launcher.update_worker_status(self.worker.state, self.worker.is_loading_model)
 
     @Slot(str)
     def on_worker_state_changed(self, state: str) -> None:
@@ -1020,6 +1105,8 @@ class CardUI(QMainWindow):
             if state in ("failed", "stopped"):
                 self._refresh_open_settings()
         self._refresh_title_status()
+        if self._launcher is not None and self._is_alive(self._launcher):
+            self._launcher.update_worker_status(self.worker.state, self.worker.is_loading_model)
 
     @Slot()
     def on_restart_clicked(self) -> None:
@@ -1090,6 +1177,10 @@ class CardUI(QMainWindow):
             return
         self._closing = True
         self.settings_coordinator.close_settings_window()
+        if self._launcher is not None and self._is_alive(self._launcher):
+            self._launcher.hide()
+            self._launcher.deleteLater()
+            self._launcher = None
         if self._screenshot_preview is not None:
             self._screenshot_preview.hide()
         self.timer.stop()

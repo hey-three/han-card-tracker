@@ -163,3 +163,4 @@ last_layouts:
   manual: JJ斗地主
   auto: 自动布局 · MuMu安卓设备
 opening_trigger: hand_only
+skip_launcher: false

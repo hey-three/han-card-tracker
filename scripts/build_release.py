@@ -64,6 +64,7 @@ def prepare_inputs(directory: Path) -> list[dict[str, object]]:
                                             'window_title': '请在设置中选择游戏窗口'}},
               'always_on_top': True, 'panel_arrangement': 'horizontal',
               'yolo_confidence_threshold': 0.55, 'packed_inference': True,
+              'skip_launcher': False,
               'frame_length': 3, 'detect_interval_sec': .25,
               'full_diagnostics': False, 'show_current_screenshot': False, 'debug_mode': False,
               'show_timing': True, 'show_layout_status': True, 'diagnostic_disk_gib': 1.0}

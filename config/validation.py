@@ -52,6 +52,7 @@ SETTING_FIELDS: dict[str, tuple[str, type]] = {
     "layout_reference_limit": ("LAYOUT_REFERENCE_LIMIT", int),
     "show_layout_status": ("SHOW_LAYOUT_STATUS", bool),
     "show_timing": ("SHOW_TIMING", bool),
+    "skip_launcher": ("SKIP_LAUNCHER", bool),
     "packed_inference": ("PACKED_INFERENCE", bool),
     "full_diagnostics": ("FULL_DIAGNOSTICS", bool),
     "diagnostic_disk_gib": ("DIAGNOSTIC_DISK_GIB", float),
@@ -87,8 +88,8 @@ def validate_setting(key: str, value: object, *, cpu_only_build: bool = False) -
             raise ValueError("诊断磁盘额度必须在0.1至1024 GiB之间")
         if key == "diagnostic_disk_gib" and abs(value * 100 - round(value * 100)) > 1e-6:
             raise ValueError("诊断磁盘额度最多保留两位小数")
-        if key == "layout_reference_limit" and not 5 <= value <= 10:
-            raise ValueError("布局参考图保留张数必须在 5 到 10 之间")
+        if key == "layout_reference_limit" and not 5 <= value <= 15:
+            raise ValueError("布局参考图保留张数必须在 5 到 15 之间")
     if isinstance(value, str) and not value.strip():
         raise ValueError(f"{key} 不能为空")
     if key == "device_choice" and value not in ("cpu", "cuda"):

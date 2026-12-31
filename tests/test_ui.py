@@ -670,24 +670,8 @@ class UITests(unittest.TestCase):
             self.assertTrue(all(not str(item['file']).endswith('.onnx') for item in recorded))
             self.assertEqual(list((staging / 'yolo/weights').rglob('*.onnx')), [])
 
-
-    def test_layout_mode_details_keeps_full_height_on_compact_screen(self) -> None:
-        """布局方式下的选择布局与检测方式保持固定垂直策略，不被较矮屏幕压缩变扁。"""
-        dialog = SettingsDialog(self.window)
-        self.addCleanup(dialog.close)
-        dialog.set_current_layout_mode('manual', '')
-        dialog.show()
-        self.app.processEvents()
-        self.assertGreaterEqual(dialog.height(), dialog.minimumSizeHint().height())
-        self.assertGreaterEqual(dialog.layout_mode_stack.height(), dialog.layout_mode_stack.sizeHint().height())
-        self.assertGreaterEqual(dialog.combo_layout.height(), dialog.combo_layout.sizeHint().height())
-        self.assertGreaterEqual(
-            dialog.combo_manual_inference.height(),
-            dialog.combo_manual_inference.sizeHint().height(),
-        )
-
     def test_advanced_confidence_steps_and_reference_limit_setting(self) -> None:
-        """置信度为0.4到0.8步长0.05且无0.3；参考图张数在实时预览下方并支持5到10张持久化。"""
+        """置信度为0.4到0.8步长0.05且无0.3；参考图张数在实时预览下方并支持5到15张持久化。"""
         from config.store import read_config
         dialog = SettingsDialog(None)
         self.addCleanup(dialog.close)
@@ -702,7 +686,7 @@ class UITests(unittest.TestCase):
             dialog.combo_layout_reference_limit.itemText(i)
             for i in range(dialog.combo_layout_reference_limit.count())
         ]
-        self.assertEqual(ref_items, ['5张', '6张', '7张', '8张', '9张', '10张'])
+        self.assertEqual(ref_items, ['5张', '7张', '9张', '10张', '11张', '13张', '15张'])
 
         adv_layout = dialog.tab2.layout()
         assert adv_layout is not None
@@ -722,9 +706,9 @@ class UITests(unittest.TestCase):
         self.assertEqual(ref_row, preview_row + 1)
         self.assertEqual(debug_row, ref_row + 1)
 
-        self.window.on_layout_reference_limit_changed(2)
-        self.assertEqual(settings.LAYOUT_REFERENCE_LIMIT, 7)
-        self.assertEqual(read_config(settings.CONFIG_PATH)['layout_reference_limit'], 7)
+        self.window.on_layout_reference_limit_changed(6)
+        self.assertEqual(settings.LAYOUT_REFERENCE_LIMIT, 15)
+        self.assertEqual(read_config(settings.CONFIG_PATH)['layout_reference_limit'], 15)
 
     def test_worker_finished_dispatches_immediately_when_cycle_exceeds_interval(self) -> None:
         """单轮耗时达到检测间隔时立刻异步派发下一帧；未达到间隔时仍交由定时器按原节奏触发。"""

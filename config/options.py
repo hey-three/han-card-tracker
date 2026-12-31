@@ -66,14 +66,15 @@ CONFIDENCE_ITEMS: tuple[tuple[float, str], ...] = (
 CONFIDENCE_OPTIONS: tuple[float, ...] = tuple(value for value, _ in CONFIDENCE_ITEMS)
 CONFIDENCE_TEXT_OPTIONS: tuple[str, ...] = tuple(label for _, label in CONFIDENCE_ITEMS)
 
-# 布局参考图最大保留张数
+# 布局参考图最大保留张数（5～15 张、步长 2，保留默认值 10 张供精确回显）
 LAYOUT_REFERENCE_LIMIT_ITEMS: tuple[tuple[int, str], ...] = (
     (5, "5张"),
-    (6, "6张"),
     (7, "7张"),
-    (8, "8张"),
     (9, "9张"),
     (10, "10张"),
+    (11, "11张"),
+    (13, "13张"),
+    (15, "15张"),
 )
 LAYOUT_REFERENCE_LIMIT_OPTIONS: tuple[int, ...] = tuple(value for value, _ in LAYOUT_REFERENCE_LIMIT_ITEMS)
 LAYOUT_REFERENCE_LIMIT_TEXT_OPTIONS: tuple[str, ...] = tuple(label for _, label in LAYOUT_REFERENCE_LIMIT_ITEMS)

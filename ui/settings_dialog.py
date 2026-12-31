@@ -522,7 +522,7 @@ class SettingsDialog(QDialog):
             "LayoutReferenceLimitCombo",
             list(LAYOUT_REFERENCE_LIMIT_TEXT_OPTIONS),
             self.layout_reference_limit_changed.emit,
-            tooltip="手动框选布局时每个布局最多保留的参考截图数量（5～10张），超过后自动删除最早的一张",
+            tooltip="手动框选布局时每个布局最多保留的参考截图数量（5～15张），超过后自动删除最早的一张",
         )
         self.set_current_layout_reference_limit(int(settings.LAYOUT_REFERENCE_LIMIT))
 
@@ -896,7 +896,7 @@ class SettingsDialog(QDialog):
         """回显已保存的布局参考图保留张数，不触发重复保存。
 
         Args:
-            limit: 每个布局最多保留的参考截图张数（5～10）。
+            limit: 每个布局最多保留的参考截图张数（5～15）。
         """
         index = nearest_numeric_index(LAYOUT_REFERENCE_LIMIT_OPTIONS, int(limit))
         self._set_combo_current_safely(self.combo_layout_reference_limit, index)

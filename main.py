@@ -3,8 +3,10 @@ import multiprocessing
 from PySide6.QtWidgets import QApplication
 from PySide6.QtGui import QFont
 from PySide6.QtCore import qInstallMessageHandler
+from ui.launcher_window import LauncherWindow
 from ui.main_window import CardUI
 from ui.styles import load_qss
+import config.settings as settings
 from config.settings import QSS_PATH
 
 
@@ -53,8 +55,13 @@ def main() -> None:
     # 读取并应用 QSS（如果存在）
     load_qss(app, QSS_PATH)
 
-    w = CardUI()
-    w.show()
+    w = CardUI(auto_start_detect=False)
+    launcher = LauncherWindow(w)
+    w.attach_launcher(launcher)
+    if settings.should_skip_launcher():
+        w.enter_tracking_mode()
+    else:
+        launcher.show()
     sys.exit(app.exec())
 
 
