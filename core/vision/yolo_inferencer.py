@@ -3,26 +3,25 @@
 仅负责加载模型与执行纯视觉推理，返回原始 YOLO 结果对象和耗时。
 """
 
+from __future__ import annotations
+
 import os
 import re
 import time
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from collections.abc import Sequence
-from typing import TYPE_CHECKING, Tuple, cast
+from typing import Tuple
 
 import torch
 from PIL import Image
 from ultralytics import YOLO
 
 import config.settings as settings
-from core.types import Detection
+from core.types import Detection, RestoredResult, build_restored_result
 from core.vision.model_input import ModelInput, load_model_input, static_backend_shape
 from core.vision.model_export_cache import ModelExportCache
 from config.packing_profile import PACKED_INPUT_SIZE
-
-if TYPE_CHECKING:
-    from ultralytics.engine.results import Results
 
 
 class YoloInferencer:
@@ -434,22 +433,19 @@ class YoloInferencer:
         return (shape[2], shape[3]) if shape is not None else None
 
     @staticmethod
-    def restore_result(raw: object, img: Image.Image, cards: Sequence[Detection]) -> object:
-        """构造原图结果供布局解析和标注。
+    def restore_result(raw: object, img: Image.Image, cards: Sequence[Detection]) -> RestoredResult:
+        """构造零图像拷贝的原图结果供布局解析和去重读取，不拷贝整张高清原图。
 
         Args:
             raw: 当前模型画布结果，保留类别元数据。
-            img: 当前原图。
+            img: 当前原图，仅读取宽高信息。
             cards: 已恢复并去重的原图像素检测框。
 
         Returns:
-            原始截图尺寸的 Ultralytics Results；不同位置的同点数牌均保留。
-        """
-        import numpy as np
-        from ultralytics.engine.results import Results
+            零拷贝轻量 ``RestoredResult``；不同位置的同点数牌均保留。
 
-        metadata = cast("Results", raw)
-        names = metadata.names
-        indices = {name: index for index, name in names.items()}
-        boxes = torch.tensor([(*c.bbox, c.confidence, indices[c.name]) for c in cards], dtype=torch.float32).reshape(-1, 6)
-        return Results(np.asarray(img.convert("RGB"))[:, :, ::-1].copy(), path=metadata.path, names=names, boxes=boxes)
+        Raises:
+            TypeError: 原始结果缺少合法的 ``names`` 类别映射。
+        """
+        size = (img.width, img.height) if img is not None else (0, 0)
+        return build_restored_result(raw, size, cards)

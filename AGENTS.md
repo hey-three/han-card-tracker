@@ -19,11 +19,11 @@
 
 当前仅维护Windows斗地主，不合并够级逻辑；设置页不提供游戏选择，推理链固定使用doudizhu；TRACKER_REGISTRY只启用doudizhu，新增YAML不等于新增游戏支持。Android和第三方APK分析是独立工程，不把第三方代码/权重/图片复制进来。
 
-入口main.py建立QApplication、样式和CardUI，必须保留multiprocessing.freeze_support。主链：ui/main_window.py → core/inference_process.py → core/controller_process.py → core/game_controller.py → core/{layout,games,vision,packing,diagnostics}。共享零依赖几何/检测类型位于core/types.py；设置由ui/settings_controller.py协调，协议在core/inference_protocol.py。
+入口main.py建立QApplication、样式和CardUI，必须保留multiprocessing.freeze_support。主链：ui/main_window.py（组合 ui/card_board.py 与 ui/settings_coordinator.py） → core/inference_process.py → core/controller_process.py → core/game_controller.py → core/{layout,games,vision,packing,diagnostics}。共享零依赖几何/检测与零图像拷贝还原类型位于core/types.py；配置拆分 config/{options,paths,validation,store,settings}.py；设置弹窗拆出 ui/layout_combo.py 并统一通过 Qt Signal 通知，编辑器拆出 ui/rect_canvas.py 与 ui/capture_hide.py，控制器诊断桥接在 core/diagnostics/controller_bridge.py，协议在core/inference_protocol.py。
 
 ## 4. 进程与协议硬约束
 
-- UI主进程、推理子进程独立；子进程不创建或操作Qt对象。Worker轮询20ms，UI仅在成功发送检测后置busy；若单轮耗时≥检测间隔，UI在`on_worker_finished`立即通过`QTimer.singleShot(0, request_one_update)`派发下一帧并重置节拍，避免空等整拍。推理子进程内由`core/vision/frame_buffer.py`的`AsyncFrameBuffer`起后台线程`HanCapturePacker`专职截图与拼图并写入容量为1的最新帧覆写槽（旧未消费帧直接丢弃覆写），推理主线程直接取最新预准备帧执行YOLO与业务更新，两线程流水线重叠；空闲超时后自动暂停后台抓帧并在下次请求自动唤醒。
+- UI主进程、推理子进程独立；子进程不创建或操作Qt对象。主进程`InferenceWorker`起轻量阻塞收件线程`HanResultReceiver`监听结果队列并通过Qt队列信号即时唤醒主线程消费（零轮询等待），辅以100ms低频看门狗定时器检查子进程异常静默退出；UI仅在成功发送检测后置busy；若单轮耗时≥检测间隔，UI在`on_worker_finished`立即通过`QTimer.singleShot(0, request_one_update)`派发下一帧并重置节拍，避免空等整拍。推理子进程内由`core/vision/frame_buffer.py`的`AsyncFrameBuffer`起后台线程`HanCapturePacker`专职截图与拼图并写入容量为1的最新帧覆写槽（旧未消费帧直接丢弃覆写），推理主线程直接取最新预准备帧执行YOLO与业务更新，两线程流水线重叠；空闲超时后自动暂停后台抓帧并在下次请求自动唤醒。拼图坐标还原与去重通过`core/types.py`的`build_restored_result`/`RestoredResult`零图像拷贝构造结果，禁止每帧将整张高清原图转换为BGR数组。
 - Command(request_id,generation,name,payload)，None终止。reset/配置切换递增generation，旧结果丢弃。switch_layout必须携带完整标题与区域，不能只传名称。
 - ready/fatal负责启动，ok/error回执指定请求，finished只负责检测/故障结束，不能解锁其他设置请求。结果计数、历史和performance入队前复制。
 - Worker状态stopped→starting→ready，错误进入failed；恢复新建进程/队列、初始化牌局并保留用户暂停偏好。关闭回收轮询和队列，不等待向已死进程发送残留命令。

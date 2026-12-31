@@ -1,11 +1,9 @@
-import sys
 from collections.abc import Callable
 from PIL import Image
-from typing import Dict, Optional, Tuple
+from typing import Optional
 
-from PIL.ImageQt import ImageQt
-from PySide6.QtCore import QEvent, QObject, QPoint, QSize, QTimer, Qt, Signal
-from PySide6.QtGui import QCloseEvent, QKeyEvent, QMouseEvent, QPainter, QPen, QPixmap
+from PySide6.QtCore import QEvent, QObject, QTimer, Qt
+from PySide6.QtGui import QCloseEvent, QKeyEvent
 from PySide6.QtWidgets import (
     QApplication,
     QWidget,
@@ -24,6 +22,8 @@ from PySide6.QtWidgets import (
 )
 
 from config import settings
+from ui.capture_hide import AppWindowCaptureHider
+from ui.rect_canvas import REGION_NAME_CN, RectCanvas
 
 from utils.layout_editor.coord import (
     DEFAULT_MANUAL_LAYOUT_TEMPLATE,
@@ -31,7 +31,6 @@ from utils.layout_editor.coord import (
     denormalize_rect,
     normalize_layout,
     normalize_rect,
-    sanitize_pixel_rect,
 )
 from utils.layout_editor.service import (
     capture_window_by_title,
@@ -46,212 +45,6 @@ from utils.layout_editor.reference_store import (
     load_reference_images,
     save_reference_images,
 )
-
-REGION_NAME_CN = {
-    "player_hand": "玩家手牌",
-    "player_played": "本家出牌",
-    "opponent_left": "上家出牌",
-    "opponent_right": "下家出牌",
-    "landlord_cards": "地主底牌",
-}
-
-
-class RectCanvas(QLabel):
-    """显示截图并框选牌区的画布。"""
-
-    rect_changed = Signal(str)
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        """初始化画布。
-
-        Args:
-            parent: 父控件。
-        """
-        super().__init__(parent)
-        self._base_pixmap: Optional[QPixmap] = None
-        self._display_scale = 1.0
-        self._active_key = REGION_KEYS[0]
-        self._rects: Dict[str, Tuple[int, int, int, int]] = {}
-        self._drawing = False
-        self._start = QPoint()
-        self._current = QPoint()
-        self.setAlignment(Qt.AlignmentFlag.AlignTop | Qt.AlignmentFlag.AlignLeft)
-        self.setMouseTracking(True)
-
-    @property
-    def image_size(self) -> tuple[int, int]:
-        """返回原始截图像素尺寸。
-
-        Returns:
-            宽和高；未截图时为(0, 0)。
-        """
-        if not self._base_pixmap:
-            return 0, 0
-        return self._base_pixmap.width(), self._base_pixmap.height()
-
-    def set_active_key(self, key: str):
-        self._active_key = key
-        self._render()
-
-    def clear_image(self) -> None:
-        """清空当前画布图像与框选矩形，用于删除最后一张参考图后复位画布。"""
-        self._base_pixmap = None
-        self._rects.clear()
-        self._drawing = False
-        self.clear()
-        self.setFixedSize(0, 0)
-
-    def set_pixmap_from_pil(self, pil_image: Image.Image, viewport_size: QSize | None = None) -> None:
-        """载入原图并按已有视口缩放，不让大图先撑大编辑器。
-
-        Args:
-            pil_image: 原始截图，框选坐标始终以此像素尺寸为准。
-            viewport_size: 当前可用视口尺寸；省略时沿用原始比例。
-        """
-        qimage = ImageQt(pil_image.convert("RGB"))
-        self._base_pixmap = QPixmap.fromImage(qimage)
-        if viewport_size is not None:
-            self.fit_to_viewport(viewport_size.width(), viewport_size.height())
-        else:
-            self._apply_scale(1.0)
-            self._render()
-
-    def fit_to_viewport(self, viewport_width: int, viewport_height: int):
-        if not self._base_pixmap:
-            return
-        img_w, img_h = self.image_size
-        if img_w <= 0 or img_h <= 0:
-            return
-        # 留出少量边界，避免因滚动条/边框计算差异导致 1px 溢出。
-        view_w = max(1, int(viewport_width) - 8)
-        view_h = max(1, int(viewport_height) - 8)
-        scale = min(1.0, view_w / float(img_w), view_h / float(img_h))
-        self._apply_scale(scale)
-        # 关键：仅改 fixedSize 不会自动缩放 QLabel 内 pixmap，必须重绘。
-        self._render()
-
-    def _apply_scale(self, scale: float):
-        if not self._base_pixmap:
-            return
-        # 允许更小缩放，避免超大截图在小窗口下仍超出可视区。
-        self._display_scale = max(0.01, min(1.0, float(scale)))
-        # 使用下取整，确保目标尺寸不会因为 round 上溢出可视区。
-        target_w = max(1, int(self._base_pixmap.width() * self._display_scale))
-        target_h = max(1, int(self._base_pixmap.height() * self._display_scale))
-        self.setFixedSize(target_w, target_h)
-
-    def _widget_point_to_image_point(self, p: QPoint) -> QPoint:
-        """按实际显示尺寸映射坐标，右下边界允许到width/height。
-
-        Args:
-            p: 画布坐标。
-        Returns:
-            原始截图中的框选边界坐标。
-        """
-        width, height = self.image_size
-        if not self._base_pixmap or self.width() <= 0 or self.height() <= 0:
-            return QPoint(p)
-        return QPoint(max(0, min(width, round(p.x()*width/self.width()))),
-                      max(0, min(height, round(p.y()*height/self.height()))))
-
-    def clear_rects(self):
-        self._rects = {}
-        self._render()
-
-    def set_rects(self, rects: Dict[str, Tuple[int, int, int, int]]):
-        self._rects = dict(rects)
-        self._render()
-
-    def get_rects(self):
-        return dict(self._rects)
-
-    def mousePressEvent(self, event: QMouseEvent) -> None:
-        """开始框选当前牌区。
-
-        Args:
-            event: 鼠标事件。
-        """
-        if not self._base_pixmap or event.button() != Qt.MouseButton.LeftButton:
-            return
-        self._drawing = True
-        self._start = self._widget_point_to_image_point(event.position().toPoint())
-        self._current = self._start
-        self._render()
-
-    def mouseMoveEvent(self, event):
-        if not self._base_pixmap or not self._drawing:
-            return
-        self._current = self._widget_point_to_image_point(event.position().toPoint())
-        self._render()
-
-    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
-        """完成框选当前牌区。
-
-        Args:
-            event: 鼠标事件。
-        """
-        if not self._base_pixmap or event.button() != Qt.MouseButton.LeftButton:
-            return
-        if self._drawing:
-            self._drawing = False
-            self._current = self._widget_point_to_image_point(event.position().toPoint())
-            w, h = self.image_size
-            # 单击或极小拖动不覆盖已有的大区域。
-            if abs(self._current.x()-self._start.x())*self._display_scale >= 3 and abs(self._current.y()-self._start.y())*self._display_scale >= 3:
-                rect = sanitize_pixel_rect((self._start.x(), self._start.y(), self._current.x(), self._current.y()), w, h)
-                self._rects[self._active_key] = rect
-                self.rect_changed.emit(self._active_key)
-            self._render()
-
-    def _render(self) -> None:
-        """按当前缩放绘制截图和区域边框。"""
-        if not self._base_pixmap:
-            self.setPixmap(QPixmap())
-            return
-
-        if self._display_scale < 0.999:
-            target_w = max(1, int(self._base_pixmap.width() * self._display_scale))
-            target_h = max(1, int(self._base_pixmap.height() * self._display_scale))
-            pixmap = self._base_pixmap.scaled(target_w, target_h, Qt.AspectRatioMode.KeepAspectRatio, Qt.TransformationMode.SmoothTransformation)
-        else:
-            pixmap = QPixmap(self._base_pixmap)
-
-        scale_x = pixmap.width() / float(self._base_pixmap.width())
-        scale_y = pixmap.height() / float(self._base_pixmap.height())
-        painter = QPainter(pixmap)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-
-        for key, rect in self._rects.items():
-            color = Qt.GlobalColor.yellow if key == self._active_key else Qt.GlobalColor.green
-            pen = QPen(color)
-            pen.setWidth(2)
-            painter.setPen(pen)
-            x1, y1, x2, y2 = rect
-            sx1 = int(round(x1 * scale_x))
-            sy1 = int(round(y1 * scale_y))
-            sx2 = int(round(x2 * scale_x))
-            sy2 = int(round(y2 * scale_y))
-            painter.drawRect(sx1, sy1, max(1, sx2 - sx1), max(1, sy2 - sy1))
-            painter.drawText(sx1 + 3, max(12, sy1 - 3), REGION_NAME_CN.get(key, key))
-
-        if self._drawing:
-            pen = QPen(Qt.GlobalColor.red)
-            pen.setWidth(2)
-            painter.setPen(pen)
-            w, h = self.image_size
-            x1, y1, x2, y2 = sanitize_pixel_rect(
-                (self._start.x(), self._start.y(), self._current.x(), self._current.y()),
-                w,
-                h,
-            )
-            sx1 = int(round(x1 * scale_x))
-            sy1 = int(round(y1 * scale_y))
-            sx2 = int(round(x2 * scale_x))
-            sy2 = int(round(y2 * scale_y))
-            painter.drawRect(sx1, sy1, max(1, sx2 - sx1), max(1, sy2 - sy1))
-
-        painter.end()
-        self.setPixmap(pixmap)
 
 
 class LayoutEditorDialog(QDialog):
@@ -296,9 +89,7 @@ class LayoutEditorDialog(QDialog):
         self._reference_images: list[Image.Image] = []
         self._reference_index = -1
         self._draft_normalized: dict[str, tuple[float, float, float, float]] = {}
-        self._lowered_windows: list[QWidget] = []
-        self._window_restore_states: list[tuple[QWidget, QPoint, QSize]] = []
-        self._windows_pushed_back = False
+        self._window_hider = AppWindowCaptureHider(self)
         self._capturing = False
         self._fit_timer = QTimer(self)
         self._fit_timer.setSingleShot(True)
@@ -518,113 +309,22 @@ class LayoutEditorDialog(QDialog):
         """
         self._dirty = True
 
+    @property
+    def _windows_pushed_back(self) -> bool:
+        """返回当前是否处于截图窗口避让状态。"""
+        return self._window_hider.pushed_back
+
     def _send_app_windows_to_bottom(self) -> None:
         """截图前把本应用窗口临时移出屏幕，避免遮挡目标窗口。"""
-        if self._windows_pushed_back:
-            return
-        app = QApplication.instance()
-        if not isinstance(app, QApplication):
-            return
-
-        screen = self.screen() or app.primaryScreen()
-        if screen is not None:
-            virtual_geometry = screen.virtualGeometry()
-            offscreen_x = virtual_geometry.left() - 10000
-            offscreen_y = virtual_geometry.top() - 10000
-        else:
-            offscreen_x = -10000
-            offscreen_y = -10000
-
-        windows = [w for w in app.topLevelWidgets() if w is not None and w.isVisible()]
-        self._lowered_windows = windows
-        self._window_restore_states = [(w, w.pos(), w.size()) for w in windows]
-
-        self._windows_pushed_back = True
-        for index, w in enumerate(windows):
-            try:
-                self._move_window_no_activate(w, offscreen_x + index * 20, offscreen_y + index * 20)
-            except Exception:
-                pass
-
-        app.processEvents()
-        self._wait_for_desktop_to_settle()
+        self._window_hider.hide_for_capture(wait_fn=self._wait_for_desktop_to_settle)
 
     def _restore_app_windows_after_capture(self) -> None:
         """截图后恢复本应用窗口位置。"""
-        if not self._windows_pushed_back:
-            return
+        self._window_hider.restore()
 
-        app = QApplication.instance()
-        restore_states = self._window_restore_states
-        self._windows_pushed_back = False
-        self._window_restore_states = []
-        for w, position, size in restore_states:
-            try:
-                if w is not None:
-                    self._move_window_no_activate(
-                        w,
-                        position.x(),
-                        position.y(),
-                        size.width(),
-                        size.height(),
-                        resize=True,
-                    )
-            except Exception:
-                pass
-
-        try:
-            self.raise_()
-            self.activateWindow()
-        except Exception:
-            pass
-
-        if app is not None:
-            app.processEvents()
-
-        self._windows_pushed_back = False
-        self._lowered_windows = []
-        self._window_restore_states = []
-
-    def _move_window_no_activate(
-        self, widget: QWidget, x: int, y: int, width: int = 0, height: int = 0,
-        resize: bool = False,
-    ) -> None:
-        """统一使用 Qt 逻辑坐标移动窗口，避免高 DPI 下混入原生像素。
-
-        Args:
-            widget: 需要移动的窗口。
-            x: Qt 窗口位置横坐标。
-            y: Qt 窗口位置纵坐标。
-            width: 恢复时的客户区宽度，不含窗口边框。
-            height: 恢复时的客户区高度，不含窗口边框。
-            resize: 是否同时恢复客户区尺寸。
-        """
-        widget.move(x, y)
-        if resize:
-            widget.resize(width, height)
-
-    def _wait_for_desktop_to_settle(self):
-        app = QApplication.instance()
-        if app is not None:
-            app.processEvents()
-
-        if sys.platform == "win32":
-            try:
-                import ctypes
-
-                ctypes.windll.dwmapi.DwmFlush()
-            except Exception:
-                pass
-
-        try:
-            import time
-
-            time.sleep(0.25)
-        except Exception:
-            pass
-
-        if app is not None:
-            app.processEvents()
+    def _wait_for_desktop_to_settle(self) -> None:
+        """等待桌面合成刷新完成。"""
+        self._window_hider.wait_for_desktop_to_settle()
 
     def _fit_canvas_to_viewport(self) -> None:
         """按当前视口缩放画布；使用随编辑器销毁的定时器调度。"""

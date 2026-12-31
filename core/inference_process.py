@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+from collections import deque
 from collections.abc import Mapping
 from copy import deepcopy
 import multiprocessing as mp
 from multiprocessing.queues import Queue
 import queue
+from threading import Event, Lock, Thread
 
-from PySide6.QtCore import QObject, QTimer, Signal, Slot
+from PySide6.QtCore import QObject, QTimer, Qt, Signal, Slot
 
 from config import settings
 from core.controller_process import run_controller_loop
@@ -43,6 +45,7 @@ class InferenceWorker(QObject):
     performance_ready = Signal(dict)
     diagnostic_status_changed = Signal(dict)
     model_loading_changed = Signal(bool)
+    _inbox_ready = Signal()
 
     def __init__(self, layout_name: str, parent: QObject | None = None) -> None:
         """创建服务，启动前不分配跨进程资源。
@@ -60,8 +63,14 @@ class InferenceWorker(QObject):
         self._next_id = 0
         self._generation = 0
         self.state = "stopped"
+        self._inbox: deque[Response | Exception] = deque()
+        self._inbox_lock = Lock()
+        self._reader_stop: Event | None = None
+        self._reader_thread: Thread | None = None
+        self._inbox_ready.connect(self._poll_result, Qt.ConnectionType.QueuedConnection)
+        # 保留低频看门狗定时器用于检测子进程无回执静默退出；正常回执由接收线程即时唤醒。
         self._poll_timer = QTimer(self)
-        self._poll_timer.setInterval(20)
+        self._poll_timer.setInterval(100)
         self._poll_timer.timeout.connect(self._poll_result)
 
     @property
@@ -98,13 +107,69 @@ class InferenceWorker(QObject):
                 daemon=True,
             )
             self._process.start()
+            self._start_reader(self._result_queue)
             self._poll_timer.start()
         except Exception as exc:
             self.fail(f"启动推理进程失败: {exc}")
 
+    def _start_reader(self, result_queue: Queue[Response]) -> None:
+        """启动轻量阻塞收件线程，子进程结果到达时即时通过 Qt 信号唤醒主线程。
+
+        Args:
+            result_queue: 当前子进程的结果队列。
+        """
+        stop_event = Event()
+        self._reader_stop = stop_event
+        thread = Thread(
+            target=self._reader_loop,
+            args=(result_queue, stop_event),
+            name="HanResultReceiver",
+            daemon=True,
+        )
+        self._reader_thread = thread
+        thread.start()
+
+    def _stop_reader(self) -> None:
+        """停止收件线程并清空残余内存收件箱。"""
+        stop_event = self._reader_stop
+        thread = self._reader_thread
+        self._reader_stop = None
+        self._reader_thread = None
+        if stop_event is not None:
+            stop_event.set()
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=0.3)
+        with self._inbox_lock:
+            self._inbox.clear()
+
+    def _reader_loop(self, result_queue: Queue[Response], stop_event: Event) -> None:
+        """阻塞等待结果队列并在收到消息后立刻向主线程发出唤醒信号。
+
+        Args:
+            result_queue: 绑定的结果队列。
+            stop_event: 停止标志，置位后退出循环。
+        """
+        while not stop_event.is_set():
+            try:
+                response = result_queue.get(timeout=0.05)
+            except queue.Empty:
+                continue
+            except (OSError, EOFError, ValueError) as exc:
+                if not stop_event.is_set():
+                    with self._inbox_lock:
+                        self._inbox.append(exc)
+                    self._inbox_ready.emit()
+                break
+            if stop_event.is_set():
+                break
+            with self._inbox_lock:
+                self._inbox.append(response)
+            self._inbox_ready.emit()
+
     def stop(self) -> None:
         """停止进程并丢弃会话队列，避免重启消费旧命令。"""
         self._poll_timer.stop()
+        self._stop_reader()
         self._pending.clear()
         process = self._process
         if process is not None:
@@ -264,10 +329,35 @@ class InferenceWorker(QObject):
         if self.state == "failed":
             return
         self._poll_timer.stop()
+        self._stop_reader()
         self._pending.clear()
         self._set_state("failed")
         self.finished.emit()
         self.error.emit(message)
+
+    def _next_response(self) -> Response | None:
+        """优先取出事件收件箱中的回执，同时兼容直接写入结果队列的单测路径。
+
+        Returns:
+            下一条待处理回执；当前为空时返回 None。
+
+        Raises:
+            OSError: 队列底层句柄错误。
+            EOFError: 管道意外关闭。
+            ValueError: 队列已关闭。
+        """
+        with self._inbox_lock:
+            if self._inbox:
+                item = self._inbox.popleft()
+                if isinstance(item, Exception):
+                    raise item
+                return item
+        if self._result_queue is None:
+            return None
+        try:
+            return self._result_queue.get_nowait()
+        except queue.Empty:
+            return None
 
     @Slot()
     def _poll_result(self) -> None:
@@ -276,12 +366,12 @@ class InferenceWorker(QObject):
             return
         while True:
             try:
-                response = self._result_queue.get_nowait()
-            except queue.Empty:
-                break
+                response = self._next_response()
             except (OSError, EOFError, ValueError) as exc:
                 self.fail(f"读取推理结果失败: {exc}")
                 return
+            if response is None:
+                break
             if response.status == "fatal":
                 self.fail(response.error)
                 return

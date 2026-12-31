@@ -19,358 +19,67 @@ from PySide6.QtWidgets import (
     QGroupBox,
     QHBoxLayout,
     QLabel,
-    QListView,
     QMessageBox,
     QPushButton,
     QSizePolicy,
     QStackedWidget,
-    QStyle,
-    QToolTip,
-    QStyleOptionViewItem,
-    QStyledItemDelegate,
     QTabWidget,
     QVBoxLayout,
     QWidget,
 )
-from PySide6.QtCore import QEvent, QObject, QPoint, QSize, QTimer, Qt, QRect, Signal, QModelIndex, QPersistentModelIndex
-from PySide6.QtGui import QHelpEvent, QKeyEvent, QMouseEvent, QPainter, QPalette, QPixmap, QResizeEvent, QShowEvent
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtGui import QPixmap
 
+from config.options import (
+    CONFIDENCE_OPTIONS,
+    CONFIDENCE_TEXT_OPTIONS,
+    DEVICE_OPTIONS,
+    FRAME_LENGTH_TEXT_OPTIONS,
+    INTERVAL_TEXT_OPTIONS,
+    LAYOUT_REFERENCE_LIMIT_OPTIONS,
+    LAYOUT_REFERENCE_LIMIT_TEXT_OPTIONS,
+    MANUAL_INFERENCE_OPTIONS,
+    OPENING_TRIGGER_OPTIONS,
+    PANEL_ARRANGEMENT_OPTIONS,
+    RESET_TIME_OPTIONS,
+    RESET_TIME_TEXT_OPTIONS,
+    nearest_numeric_index,
+)
 import config.settings as settings
+from ui.layout_combo import LayoutComboView, LayoutItemDelegate, ResponsiveImageLabel
 from ui.switch_control import SwitchControl
-from ui.icons import line_icon
-
-
-class LayoutItemDelegate(QStyledItemDelegate):
-    """绘制布局名称及右侧同风格的编辑、删除图标。"""
-
-    def paint(self, painter: QPainter, option: QStyleOptionViewItem, index: QModelIndex | QPersistentModelIndex) -> None:
-        """给名称保留省略空间，图标颜色跟随列表选中状态。
-
-        Args:
-            painter: Qt绘图器。
-            option: 条目样式。
-            index: 条目索引。
-        """
-        selected = bool(option.state & QStyle.StateFlag.State_Selected)
-        background = QPalette.ColorRole.Highlight if selected else QPalette.ColorRole.Base
-        painter.fillRect(option.rect, option.palette.brush(background))
-        text_option = QStyleOptionViewItem(option)
-        text_option.rect = option.rect.adjusted(0, 0, -76, 0)
-        text_option.textElideMode = Qt.TextElideMode.ElideRight
-        super().paint(painter, text_option, index)
-        if index.data(Qt.ItemDataRole.DisplayRole) not in settings.WINDOW_LAYOUTS:
-            return
-        color = option.palette.color(QPalette.ColorRole.HighlightedText if selected else QPalette.ColorRole.Text)
-        for kind, rect in (('edit', self.get_edit_button_rect(option.rect)),
-                           ('delete', self.get_delete_button_rect(option.rect))):
-            line_icon(kind, color).paint(painter, rect.adjusted(4, 4, -4, -4))
-
-    def sizeHint(self, option: QStyleOptionViewItem, index: QModelIndex | QPersistentModelIndex) -> QSize:
-        """为两个图标保留足够点击高度。
-
-        Args:
-            option: 条目样式。
-            index: 条目索引。
-        Returns:
-            至少34逻辑像素高的条目尺寸。
-        """
-        size = super().sizeHint(option, index)
-        size.setHeight(max(34, size.height()))
-        return size
-
-    @staticmethod
-    def get_delete_button_rect(item_rect: QRect) -> QRect:
-        """计算条目右侧垃圾桶的点击区域。
-
-        Args:
-            item_rect: 条目矩形。
-        Returns:
-            28像素方形区域。
-        """
-        return QRect(item_rect.right()-36, item_rect.center().y()-14, 28, 28)
-
-    @staticmethod
-    def get_edit_button_rect(item_rect: QRect) -> QRect:
-        """计算垃圾桶左侧的编辑点击区域。
-
-        Args:
-            item_rect: 条目矩形。
-        Returns:
-            28像素方形区域。
-        """
-        return LayoutItemDelegate.get_delete_button_rect(item_rect).translated(-30, 0)
-
-
-class LayoutComboView(QListView):
-    """布局下拉列表：图标悬停提示、点击动作与普通选项互不混淆。
-
-    Attributes:
-        _pressed_action: 鼠标按下的动作和名称，松开时核对，拖出则取消。
-        _pending_action: 收起列表后等待执行的动作。
-    """
-
-    def __init__(self, combo: QComboBox, delete_handler: Callable[[str], None], parent: QWidget | None = None,
-                 *, edit_handler: Callable[[str], None] | None = None) -> None:
-        """绑定动作，使用子定时器避免在弹出列表事件中直接打开模态框。
-
-        Args:
-            combo: 所属下拉控件。
-            delete_handler: 删除回调。
-            parent: 父控件。
-            edit_handler: 编辑指定布局的回调。
-        """
-        super().__init__(parent)
-        self._combo = combo
-        self._delete_handler = delete_handler
-        self._edit_handler = edit_handler
-        self._delegate = LayoutItemDelegate(self)
-        self.setItemDelegate(self._delegate)
-        self.setMouseTracking(True)
-        self.viewport().setMouseTracking(True)
-        self._pressed_action: tuple[str, str] | None = None
-        self._pending_action: tuple[str, str] | None = None
-        self._action_timer = QTimer(self)
-        self._action_timer.setSingleShot(True)
-        self._action_timer.timeout.connect(self._run_action)
-
-    def showEvent(self, event: QShowEvent) -> None:
-        """在Qt弹出容器安装过滤器之后接管图标点击，防止松开事件被抢先消费。
-
-        Args:
-            event: 下拉视图显示事件。
-        """
-        super().showEvent(event)
-        self._pressed_action = None
-        self.viewport().installEventFilter(self)
-
-    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
-        """优先处理图标按下及松开，普通行点击仍交给Qt选择逻辑。
-
-        Args:
-            watched: 事件接收对象，只有视口上的图标点击被接管。
-            event: Qt事件；拖离原图标松开仅取消动作，不切换布局。
-        Returns:
-            已消费图标事件为True，其余保持父类处理结果。
-        """
-        if watched is self.viewport() and isinstance(event, QMouseEvent):
-            if (event.type() == QEvent.Type.MouseButtonPress
-                    and event.button() == Qt.MouseButton.LeftButton
-                    and self._action_at(event.position().toPoint()) is not None):
-                self.mousePressEvent(event)
-                return True
-            if (event.type() == QEvent.Type.MouseButtonRelease
-                    and event.button() == Qt.MouseButton.LeftButton
-                    and self._pressed_action is not None):
-                self.mouseReleaseEvent(event)
-                return True
-        return super().eventFilter(watched, event)
-
-    def _action_at(self, point: QPoint) -> tuple[str, str] | None:
-        """查找指针命中的动作，不把空列表占位项当作布局。
-
-        Args:
-            point: 视口坐标。
-        Returns:
-            动作和布局名，未命中为None。
-        """
-        index = self.indexAt(point)
-        name = index.data(Qt.ItemDataRole.DisplayRole)
-        if not index.isValid() or name not in settings.WINDOW_LAYOUTS:
-            return None
-        rect = self.visualRect(index)
-        if self._delegate.get_edit_button_rect(rect).contains(point) and self._edit_handler is not None:
-            return 'edit', str(name)
-        if self._delegate.get_delete_button_rect(rect).contains(point):
-            return 'delete', str(name)
-        return None
-
-    def mousePressEvent(self, event: QMouseEvent) -> None:
-        """图标按下时暂存动作，避免误触布局切换。
-
-        Args:
-            event: 鼠标事件。
-        """
-        self._pressed_action = self._action_at(event.position().toPoint()) if event.button() == Qt.MouseButton.LeftButton else None
-        if self._pressed_action is not None:
-            event.accept()
-            return
-        super().mousePressEvent(event)
-
-    def mouseReleaseEvent(self, event: QMouseEvent) -> None:
-        """在同一图标松开才执行，支持拖离取消。
-
-        Args:
-            event: 鼠标事件。
-        """
-        action, self._pressed_action = self._pressed_action, None
-        if action is not None:
-            if action == self._action_at(event.position().toPoint()):
-                self._pending_action = action
-                self._combo.hidePopup()
-                self._action_timer.start(0)
-            event.accept()
-            return
-        super().mouseReleaseEvent(event)
-
-    def viewportEvent(self, event: QEvent) -> bool:
-        """在图标上分别显示编辑、删除提示。
-
-        Args:
-            event: 视口事件。
-        Returns:
-            是否处理了该事件。
-        """
-        if event.type() == QEvent.Type.ToolTip and isinstance(event, QHelpEvent):
-            action = self._action_at(event.pos())
-            if action:
-                QToolTip.showText(event.globalPos(), '编辑' if action[0] == 'edit' else '删除', self)
-            else:
-                QToolTip.hideText()
-            return True
-        return super().viewportEvent(event)
-
-    def keyPressEvent(self, event: QKeyEvent) -> None:
-        """提供F2编辑和Delete删除的键盘入口。
-
-        Args:
-            event: 键盘事件。
-        """
-        name = self.currentIndex().data(Qt.ItemDataRole.DisplayRole)
-        if name in settings.WINDOW_LAYOUTS and event.key() in (Qt.Key.Key_F2, Qt.Key.Key_Delete):
-            self._pending_action = ('edit' if event.key() == Qt.Key.Key_F2 else 'delete', str(name))
-            self._combo.hidePopup()
-            self._action_timer.start(0)
-            event.accept()
-            return
-        super().keyPressEvent(event)
-
-    def _run_action(self) -> None:
-        """收起列表后运行唯一一次动作。"""
-        action, self._pending_action = self._pending_action, None
-        if action:
-            QToolTip.hideText()
-            handler = self._edit_handler if action[0] == 'edit' else self._delete_handler
-            if handler is not None:
-                handler(action[1])
-
-
-class ResponsiveImageLabel(QLabel):
-    """在可用区域内等比例缩放并居中显示图片。
-
-    Attributes:
-        _source_pixmap: 保留原始分辨率、供每次尺寸变化时重新缩放的图片。
-    """
-
-    def __init__(self, pixmap: QPixmap, parent: QWidget | None = None) -> None:
-        """创建自适应图片标签，按屏幕缩放倍率以物理像素高清渲染。
-
-        Args:
-            pixmap: 原始图片；允许为空以供调用方显示加载错误。
-            parent: 可选的Qt父控件。
-
-        Raises:
-            TypeError: pixmap不是QPixmap，或parent不是QWidget或None。
-        """
-        if not isinstance(pixmap, QPixmap):
-            raise TypeError("pixmap必须是QPixmap")
-        if parent is not None and not isinstance(parent, QWidget):
-            raise TypeError("parent必须是QWidget或None")
-        super().__init__(parent)
-        self._source_pixmap = QPixmap(pixmap)
-        self._source_pixmap.setDevicePixelRatio(1.0)
-        self.setMinimumSize(1, 1)
-        self.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        self._refresh_pixmap()
-
-    def resizeEvent(self, event: QResizeEvent) -> None:
-        """控件尺寸变化时按物理像素等比例刷新图片尺寸。
-
-        Args:
-            event: Qt传入的控件尺寸变化事件。
-        """
-        super().resizeEvent(event)
-        self._refresh_pixmap()
-
-    def showEvent(self, event: QShowEvent) -> None:
-        """首次展示或切回标签页时按当前屏幕缩放倍率刷新高清图。
-
-        Args:
-            event: Qt传入的显示事件。
-        """
-        super().showEvent(event)
-        self._refresh_pixmap()
-
-    def changeEvent(self, event: QEvent) -> None:
-        """跨不同缩放倍率屏幕移动时同步刷新高清图。
-
-        Args:
-            event: Qt传入的状态变更事件。
-        """
-        super().changeEvent(event)
-        if event.type() == QEvent.Type.DevicePixelRatioChange:
-            self._refresh_pixmap()
-
-    def paintEvent(self, event) -> None:
-        """直接使用原始高分辨率图片在目标区域高质量等比绘制，避免高DPI二次模糊。
-
-        Args:
-            event: Qt传入的绘制事件。
-        """
-        if self._source_pixmap.isNull():
-            super().paintEvent(event)
-            return
-        rect = self.contentsRect()
-        if rect.width() <= 0 or rect.height() <= 0:
-            return
-        fitted = self._source_pixmap.size().scaled(rect.size(), Qt.AspectRatioMode.KeepAspectRatio)
-        x = rect.x() + (rect.width() - fitted.width()) // 2
-        y = rect.y() + (rect.height() - fitted.height()) // 2
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-        painter.drawPixmap(QRect(x, y, fitted.width(), fitted.height()), self._source_pixmap)
-        painter.end()
-
-    def _refresh_pixmap(self) -> None:
-        """同步逻辑尺寸缓存图并触发高清重绘。"""
-        if self._source_pixmap.isNull():
-            return
-        target_size = self.contentsRect().size()
-        if target_size.width() <= 0 or target_size.height() <= 0:
-            return
-        dpr = max(1.0, float(self.devicePixelRatioF()))
-        physical_size = QSize(
-            max(1, round(target_size.width() * dpr)),
-            max(1, round(target_size.height() * dpr)),
-        )
-        scaled = self._source_pixmap.scaled(
-            physical_size,
-            Qt.AspectRatioMode.KeepAspectRatio,
-            Qt.TransformationMode.SmoothTransformation,
-        )
-        scaled.setDevicePixelRatio(dpr)
-        self._hidpi_pixmap = scaled
-        self.setPixmap(scaled)
-        self.update()
 
 
 class SettingsDialog(QDialog):
-    """
-    设置对话框
-    提供基本设置、高级设置、关于和赞赏四个标签页，用于配置和介绍应用程序
+    """设置对话框。
+
+    提供基本设置、高级设置、赞赏和关于四个标签页。对外统一通过 Qt Signal
+    通知设置项变更，并保留可选的旧回调参数以兼容既有测试调用。
     """
 
     LABEL_MIN_WIDTH = 80
     PAGE_MARGIN = 20
     PAGE_SPACING = 20
+    interval_changed = Signal(int)
+    layout_changed = Signal(str)
+    device_changed = Signal(int)
+    reset_time_changed = Signal(int)
+    frame_length_changed = Signal(int)
+    always_on_top_changed = Signal(int)
+    show_played_cards_changed = Signal(int)
+    debug_mode_changed = Signal(int)
+    show_current_screenshot_changed = Signal(int)
+    show_timing_changed = Signal(int)
+    layout_editor_requested = Signal()
+    layout_delete_requested = Signal(str)
+    model_changed = Signal(int)
+    confidence_changed = Signal(int)
     layout_edit_requested = Signal(str)
     auto_layout_requested = Signal()
     auto_layout_edit_requested = Signal(str)
     layout_status_changed = Signal(int)
     panel_arrangement_changed = Signal(int)
     opening_trigger_changed = Signal(int)
-
     manual_inference_changed = Signal(int)
     layout_reference_limit_changed = Signal(int)
     diagnostics_changed = Signal(int)
@@ -661,7 +370,7 @@ class SettingsDialog(QDialog):
             manual_panel_layout,
             "检测方式：",
             "ManualInferenceCombo",
-            ["拼图检测", "原图检测"],
+            [label for _, label in MANUAL_INFERENCE_OPTIONS],
             self.manual_inference_changed.emit,
             tooltip="拼图检测，准确率更高。",
         )
@@ -682,7 +391,7 @@ class SettingsDialog(QDialog):
 
         self.combo_opening_trigger = self._add_combo_row(
             basic_layout, "开局触发：", "OpeningTriggerCombo",
-            [label for _, label in settings.OPENING_TRIGGER_OPTIONS], self.opening_trigger_changed.emit,
+            [label for _, label in OPENING_TRIGGER_OPTIONS], self.opening_trigger_changed.emit,
             tooltip="仅底牌：检测到底牌连续稳定后开局并扣除首次稳定手牌；仅手牌：仅通过手牌判断开局，检测到稳定手牌即直接扣除，后续手牌扩充为超集时自动补扣新增牌面",
         )
         self.set_current_opening_trigger(settings.OPENING_TRIGGER)
@@ -691,7 +400,7 @@ class SettingsDialog(QDialog):
 
         self.combo_panel_arrangement = self._add_combo_row(
             basic_layout, "界面排列：", "PanelArrangementCombo",
-            ["上下排列", "左右排列"], self.panel_arrangement_changed.emit,
+            [label for _, label in PANEL_ARRANGEMENT_OPTIONS], self.panel_arrangement_changed.emit,
             tooltip="仅调整剩余牌数与出牌记录的位置，保留当前牌局；与游戏检测布局独立",
         )
 
@@ -709,7 +418,7 @@ class SettingsDialog(QDialog):
             basic_layout,
             "YOLO 设备：",
             "DeviceCombo",
-            ["CPU"] if settings.CPU_ONLY_BUILD else ["CPU", "GPU"],
+            [DEVICE_OPTIONS[0][1]] if settings.CPU_ONLY_BUILD else [label for _, label in DEVICE_OPTIONS],
             self._on_device_changed,
         )
 
@@ -766,7 +475,7 @@ class SettingsDialog(QDialog):
             advanced_layout,
             "识别置信度：",
             "ConfidenceCombo",
-            [f"{value:g}" for value in settings.CONFIDENCE_OPTIONS],
+            list(CONFIDENCE_TEXT_OPTIONS),
             self._on_confidence_changed,
             tooltip="YOLO 检测置信度阈值，越低识别越多但可能误检，越高越准确但可能漏检",
         )
@@ -775,7 +484,7 @@ class SettingsDialog(QDialog):
             advanced_layout,
             "检测间隔：",
             "IntervalCombo",
-            ["0.1秒", "0.15秒", "0.2秒", "0.25秒", "0.3秒", "0.35秒", "0.4秒", "0.45秒", "0.5秒"],
+            list(INTERVAL_TEXT_OPTIONS),
             self._on_interval_changed,
             tooltip="每次检测屏幕的时间间隔，越小检测越快，但占用资源越多",
         )
@@ -785,20 +494,19 @@ class SettingsDialog(QDialog):
             advanced_layout,
             "结束等待时长：",
             "ResetTimeCombo",
-            ["1.0秒", "1.5秒", "2.0秒", "2.5秒", "3.0秒", "3.5秒", "4.0秒", "4.5秒", "5.0秒"],
+            list(RESET_TIME_TEXT_OPTIONS),
             self._on_reset_time_changed,
-            tooltip="底牌区和本家手牌区同时持续无牌达到此时长且至少 max(3, 确认帧数) 帧才结束；只有底牌区无牌而手牌仍有牌时继续记牌。结束后保留旧显示至下次开局。截图失败和暂停不计入。",
+            tooltip="记牌阶段本家手牌区持续无牌达到此时长且至少 max(3, 确认帧数) 帧即结束并重置记牌器；截图失败和暂停不计入。",
         )
 
         self.combo_frame_length = self._add_combo_row(
             advanced_layout,
             "确认帧数：",
             "FrameLengthCombo",
-            ["1", "2", "3", "4", "5", "6"],
+            list(FRAME_LENGTH_TEXT_OPTIONS),
             self._on_frame_length_changed,
             tooltip="连续多少帧检测相同内容才确认，避免误检",
         )
-
 
         self.switch_show_current_screenshot = self._add_switch_row(
             advanced_layout,
@@ -812,7 +520,7 @@ class SettingsDialog(QDialog):
             advanced_layout,
             "布局参考图张数：",
             "LayoutReferenceLimitCombo",
-            [f"{count}张" for count in settings.LAYOUT_REFERENCE_LIMIT_OPTIONS],
+            list(LAYOUT_REFERENCE_LIMIT_TEXT_OPTIONS),
             self.layout_reference_limit_changed.emit,
             tooltip="手动框选布局时每个布局最多保留的参考截图数量（5～10张），超过后自动删除最早的一张",
         )
@@ -856,13 +564,13 @@ class SettingsDialog(QDialog):
 
         advanced_layout.addStretch()
 
-    def _on_interval_changed(self, index):
-        """
-        检测间隔改变事件
+    def _on_interval_changed(self, index: int) -> None:
+        """发射检测间隔变更信号并兼容旧回调。
 
-        参数:
-            index: 选择的索引
+        Args:
+            index: 选择的索引。
         """
+        self.interval_changed.emit(index)
         if self.on_interval_change_callback:
             self.on_interval_change_callback(index)
 
@@ -890,9 +598,11 @@ class SettingsDialog(QDialog):
             return
         name = combo.currentText()
         active_target = getattr(self, '_submitted_layout', settings.CURRENT_LAYOUT)
-        if name != active_target and self.on_layout_change_callback:
+        if name != active_target:
             self._submitted_layout = name
-            self.on_layout_change_callback(name)
+            self.layout_changed.emit(name)
+            if self.on_layout_change_callback:
+                self.on_layout_change_callback(name)
 
     def _on_auto_layout_changed(self, index: int) -> None:
         """把已保存自动布局的完整名称交给统一切换入口。
@@ -903,6 +613,7 @@ class SettingsDialog(QDialog):
         if self.combo_auto_layout.isEnabled() and 0 <= index < self.combo_auto_layout.count():
             name = self.combo_auto_layout.itemText(index)
             self._submitted_layout = name
+            self.layout_changed.emit(name)
             if self.on_layout_change_callback:
                 self.on_layout_change_callback(name)
 
@@ -916,99 +627,122 @@ class SettingsDialog(QDialog):
             return
         name = self.combo_layout.itemText(index)
         self._submitted_layout = name
+        self.layout_changed.emit(name)
         if self.on_layout_change_callback:
             self.on_layout_change_callback(name)
 
-    def _on_device_changed(self, index):
-        """
-        设备选择改变事件
+    def _on_device_changed(self, index: int) -> None:
+        """发射设备选择变更信号并兼容旧回调。
 
-        参数:
-            index: 选择的索引
+        Args:
+            index: 选择的索引。
         """
+        self.device_changed.emit(index)
         if self.on_device_change_callback:
             self.on_device_change_callback(index)
 
-    def _on_reset_time_changed(self, index):
-        """
-        重置时间改变事件
+    def _on_reset_time_changed(self, index: int) -> None:
+        """发射结束等待时长变更信号并兼容旧回调。
 
-        参数:
-            index: 选择的索引
+        Args:
+            index: 选择的索引。
         """
+        self.reset_time_changed.emit(index)
         if self.on_reset_time_change_callback:
             self.on_reset_time_change_callback(index)
 
-    def _on_frame_length_changed(self, index):
-        """
-        帧长度改变事件
+    def _on_frame_length_changed(self, index: int) -> None:
+        """发射确认帧数变更信号并兼容旧回调。
 
-        参数:
-            index: 选择的索引
+        Args:
+            index: 选择的索引。
         """
+        self.frame_length_changed.emit(index)
         if self.on_frame_length_change_callback:
             self.on_frame_length_change_callback(index)
 
-    def _on_always_on_top_changed(self, index):
-        """
-        是否显示在最上层改变事件
+    def _on_always_on_top_changed(self, index: int) -> None:
+        """发射窗口置顶变更信号并兼容旧回调。
 
-        参数:
-            index: 选择的索引
+        Args:
+            index: 选择的索引。
         """
+        self.always_on_top_changed.emit(index)
         if self.on_always_on_top_change_callback:
             self.on_always_on_top_change_callback(index)
 
-    def _on_show_played_cards_changed(self, index):
-        """
-        是否显示玩家所出的牌改变事件
+    def _on_show_played_cards_changed(self, index: int) -> None:
+        """发射显示出牌记录变更信号并兼容旧回调。
 
-        参数:
-            index: 选择的索引
+        Args:
+            index: 选择的索引。
         """
+        self.show_played_cards_changed.emit(index)
         if self.on_show_played_cards_change_callback:
             self.on_show_played_cards_change_callback(index)
 
-    def _on_debug_mode_changed(self, index):
-        """
-        调试模式改变事件
+    def _on_debug_mode_changed(self, index: int) -> None:
+        """发射调试日志开关变更信号并兼容旧回调。
 
-        参数:
-            index: 选择的索引
+        Args:
+            index: 选择的索引。
         """
+        self.debug_mode_changed.emit(index)
         if self.on_debug_mode_change_callback:
             self.on_debug_mode_change_callback(index)
 
+    def _on_show_timing_changed(self, index: int) -> None:
+        """发射显示识别耗时开关变更信号并兼容旧回调。
 
-    def _on_show_timing_changed(self, index):
+        Args:
+            index: 选择的索引。
         """
-        显示耗时改变事件
-        """
+        self.show_timing_changed.emit(index)
         if self.on_show_timing_change_callback:
             self.on_show_timing_change_callback(index)
 
     def _on_show_current_screenshot_changed(self, index: int) -> None:
-        """转发实时截图预览开关变化。"""
+        """转发实时截图预览开关变化。
+
+        Args:
+            index: 0 或 1 开关值。
+        """
+        self.show_current_screenshot_changed.emit(index)
         if self.on_show_current_screenshot_change_callback:
             self.on_show_current_screenshot_change_callback(index)
 
-    def _on_model_changed(self, index):
-        """模型选择改变事件。"""
+    def _on_model_changed(self, index: int) -> None:
+        """发射模型选择变更信号并兼容旧回调。
+
+        Args:
+            index: 选择的索引。
+        """
+        self.model_changed.emit(index)
         if self.on_model_change_callback:
             self.on_model_change_callback(index)
 
-    def _on_confidence_changed(self, index):
-        """置信度阈值改变事件。"""
+    def _on_confidence_changed(self, index: int) -> None:
+        """发射识别置信度阈值变更信号并兼容旧回调。
+
+        Args:
+            index: 选择的索引。
+        """
+        self.confidence_changed.emit(index)
         if self.on_confidence_change_callback:
             self.on_confidence_change_callback(index)
 
     def _on_layout_editor_clicked(self) -> None:
         """打开空白编辑器创建新布局，已有布局通过各自的铅笔图标编辑。"""
+        self.layout_editor_requested.emit()
         if self.on_layout_editor_callback:
             self.on_layout_editor_callback(self)
 
     def _on_layout_delete_requested(self, layout_name: str) -> None:
-        """点击下拉项删除按钮时，弹确认框并触发布局删除回调。"""
+        """点击下拉项删除按钮时，弹确认框并触发布局删除信号/回调。
+
+        Args:
+            layout_name: 待删除的布局名称。
+        """
         from config.settings import WINDOW_LAYOUTS
 
         if len(WINDOW_LAYOUTS) <= 1:
@@ -1024,6 +758,7 @@ class SettingsDialog(QDialog):
         )
         if confirm != QMessageBox.StandardButton.Yes:
             return
+        self.layout_delete_requested.emit(layout_name)
         if self.on_layout_delete_callback:
             deleted = self.on_layout_delete_callback(self, layout_name)
             if deleted is False:
@@ -1098,19 +833,12 @@ class SettingsDialog(QDialog):
         self._set_combo_current_safely(self.combo_device, index)
 
     def set_current_reset_time(self, reset_time: float | int) -> None:
-        """设置当前双区域无牌结束时长回显，兼容整数配置并匹配最近选项。
+        """设置当前无牌结束时长回显，兼容整数配置并匹配最近选项。
 
         Args:
             reset_time: 结束时长（秒）。
         """
-        value = float(reset_time)
-        index = self.combo_reset_time.findText(f"{value:.1f}秒")
-        if index < 0 and self.combo_reset_time.count() > 0:
-            options = [
-                (i, float(self.combo_reset_time.itemText(i).removesuffix("秒")))
-                for i in range(self.combo_reset_time.count())
-            ]
-            index = min(options, key=lambda item: abs(item[1] - value))[0]
+        index = nearest_numeric_index(RESET_TIME_OPTIONS, float(reset_time))
         self._set_combo_current_safely(self.combo_reset_time, index)
 
     def set_current_frame_length(self, frame_length):
@@ -1170,14 +898,7 @@ class SettingsDialog(QDialog):
         Args:
             limit: 每个布局最多保留的参考截图张数（5～10）。
         """
-        value = int(limit)
-        index = self.combo_layout_reference_limit.findText(f"{value}张")
-        if index < 0 and self.combo_layout_reference_limit.count() > 0:
-            options = [
-                (i, int(self.combo_layout_reference_limit.itemText(i).removesuffix("张")))
-                for i in range(self.combo_layout_reference_limit.count())
-            ]
-            index = min(options, key=lambda item: abs(item[1] - value))[0]
+        index = nearest_numeric_index(LAYOUT_REFERENCE_LIMIT_OPTIONS, int(limit))
         self._set_combo_current_safely(self.combo_layout_reference_limit, index)
 
     def _on_diagnostic_disk_edited(self) -> None:
@@ -1254,14 +975,7 @@ class SettingsDialog(QDialog):
         Args:
             confidence: 0~1 的置信度阈值。
         """
-        value = float(confidence)
-        index = self.combo_confidence.findText(f"{value:g}")
-        if index < 0 and self.combo_confidence.count() > 0:
-            options = [
-                (i, float(self.combo_confidence.itemText(i)))
-                for i in range(self.combo_confidence.count())
-            ]
-            index = min(options, key=lambda item: abs(item[1] - value))[0]
+        index = nearest_numeric_index(CONFIDENCE_OPTIONS, float(confidence))
         self._set_combo_current_safely(self.combo_confidence, index)
 
     def _setup_about_settings(self) -> None:

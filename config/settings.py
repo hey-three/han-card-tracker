@@ -1,52 +1,60 @@
 import os
 import sys
-import shutil
 import yaml
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
-from math import isfinite
-from typing import TypedDict, cast
+from typing import cast
 
+from config.options import (
+    CONFIDENCE_ITEMS,
+    CONFIDENCE_OPTIONS,
+    CONFIDENCE_TEXT_OPTIONS,
+    DEVICE_OPTIONS,
+    FRAME_LENGTH_ITEMS,
+    FRAME_LENGTH_OPTIONS,
+    FRAME_LENGTH_TEXT_OPTIONS,
+    INTERVAL_ITEMS,
+    INTERVAL_TEXT_OPTIONS,
+    INTERVAL_VALUES,
+    LAYOUT_REFERENCE_LIMIT_ITEMS,
+    LAYOUT_REFERENCE_LIMIT_OPTIONS,
+    LAYOUT_REFERENCE_LIMIT_TEXT_OPTIONS,
+    MANUAL_INFERENCE_OPTIONS,
+    OPENING_TRIGGER_OPTIONS,
+    PANEL_ARRANGEMENT_OPTIONS,
+    RESET_TIME_ITEMS,
+    RESET_TIME_OPTIONS,
+    RESET_TIME_TEXT_OPTIONS,
+    nearest_numeric_index,
+)
+from config.paths import (
+    ensure_runtime_config_exists,
+    looks_like_resource_root as _looks_like_resource_root,
+    resolve_base_dir,
+    resolve_model_path,
+    resolve_resource_dir,
+    scan_model_dirs,
+    select_startup_model,
+)
 from config.store import read_config, write_config
+from config.validation import (
+    SETTING_FIELDS as _SETTING_FIELDS,
+    LayoutConfig,
+    validate_layout as _validate_layout_with_regions,
+    validate_setting as _validate_setting_value,
+)
 
 CPU_ONLY_BUILD = bool(getattr(sys, '_han_cpu_only', False))
 
 # ==================== 路径配置 ====================
 # BASE_DIR: 可写运行目录（用于持久化配置/调试输出）
 # RESOURCE_DIR: 资源读取目录（兼容 PyInstaller 的 _internal 布局）
-if getattr(sys, 'frozen', False):
-    BASE_DIR = os.path.dirname(sys.executable)
-else:
-    BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-
-
-def _looks_like_resource_root(base_dir: str) -> bool:
-    expected_files = (
-        ('yolo', 'weights'),
-        ('ui', 'ui.qss'),
-        ('config', 'config.yaml'),
-    )
-    for parts in expected_files:
-        if os.path.exists(os.path.join(base_dir, *parts)):
-            return True
-    return False
+BASE_DIR = resolve_base_dir(__file__)
 
 
 def _resolve_resource_dir() -> str:
-    if not getattr(sys, 'frozen', False):
-        return BASE_DIR
-
-    candidates = []
-    meipass_dir = getattr(sys, '_MEIPASS', None)
-    if meipass_dir:
-        candidates.append(meipass_dir)
-    candidates.append(os.path.join(BASE_DIR, '_internal'))
-    candidates.append(BASE_DIR)
-
-    for candidate in candidates:
-        if _looks_like_resource_root(candidate):
-            return candidate
-    return BASE_DIR
+    """兼容导出：解析资源目录（支持单测对 BASE_DIR 的补丁）。"""
+    return resolve_resource_dir(BASE_DIR)
 
 
 RESOURCE_DIR = _resolve_resource_dir()
@@ -58,15 +66,8 @@ GAMES_DIR = os.path.join(RESOURCE_DIR, 'config', 'games')
 
 
 def _scan_model_dirs() -> list[str]:
-    """扫描 yolo/weights/ 下的子目录，返回包含 best.pt 的子目录名列表。"""
-    dirs: list[str] = []
-    if not os.path.isdir(YOLO_WEIGHTS_DIR):
-        return dirs
-    for name in sorted(os.listdir(YOLO_WEIGHTS_DIR)):
-        sub = os.path.join(YOLO_WEIGHTS_DIR, name)
-        if os.path.isdir(sub) and os.path.isfile(os.path.join(sub, 'best.pt')):
-            dirs.append(name)
-    return dirs
+    """扫描当前权重目录下的模型子目录列表。"""
+    return scan_model_dirs(YOLO_WEIGHTS_DIR)
 
 
 def _select_startup_model(model_name: str | None) -> str:
@@ -74,39 +75,26 @@ def _select_startup_model(model_name: str | None) -> str:
 
     Args:
         model_name: 配置中保存的模型子目录名，None或空字符串表示未选择。
+
     Returns:
-        实际启动模型名；无可选权重时保留原名称或空字符串，让加载器明确报缺失。
-        可选表示目录内存在best.pt，不掩盖权重损坏、输入配置非法或加载失败。
-        此函数不写配置，运行时手动切换失败仍按原有回执规则回滚。
+        实际启动模型名；无可选权重时保留原名称或空字符串。
+
     Raises:
         TypeError: 模型名称不是字符串或None。
-        OSError: 权重目录无法扫描。
     """
-    if model_name is not None and not isinstance(model_name, str):
-        raise TypeError('模型名称必须是字符串或None')
-    if model_name and os.path.isfile(os.path.join(YOLO_WEIGHTS_DIR, model_name, 'best.pt')):
-        return model_name
-    available = _scan_model_dirs()
-    if available:
-        if model_name:
-            print(f'[模型选择] 已保存的模型 {model_name} 不存在，自动使用 {available[0]}')
-        return available[0]
-    return model_name or ''
+    return select_startup_model(model_name, YOLO_WEIGHTS_DIR)
 
 
 def _resolve_model_path(model_name: str | None) -> str:
     """根据模型名称解析 best.pt 的完整路径。
 
-    - model_name 为子目录名 → yolo/weights/<model_name>/best.pt
-    - model_name 为 None → 使用第一个可用子目录的 best.pt
-    - 所有模型必须放在 yolo/weights/ 的子目录中。
+    Args:
+        model_name: 模型子目录名，None 时使用第一个可用子目录。
+
+    Returns:
+        对应模型权重文件路径。
     """
-    if model_name:
-        return os.path.join(YOLO_WEIGHTS_DIR, model_name, 'best.pt')
-    dirs = _scan_model_dirs()
-    if dirs:
-        return os.path.join(YOLO_WEIGHTS_DIR, dirs[0], 'best.pt')
-    return os.path.join(YOLO_WEIGHTS_DIR, 'default', 'best.pt')
+    return resolve_model_path(model_name, YOLO_WEIGHTS_DIR)
 
 
 def _load_game_config(game_name: str) -> dict:
@@ -147,23 +135,9 @@ def _load_game_config(game_name: str) -> dict:
     }
 
 
-def _ensure_runtime_config_exists():
+def _ensure_runtime_config_exists() -> None:
     """冻结环境下：首次运行时将打包内配置复制到可写目录。"""
-    if not getattr(sys, 'frozen', False):
-        return
-
-    config_dir = os.path.dirname(CONFIG_PATH)
-    os.makedirs(config_dir, exist_ok=True)
-
-    if os.path.exists(CONFIG_PATH):
-        return
-
-    if os.path.exists(DEFAULT_CONFIG_PATH):
-        try:
-            shutil.copy2(DEFAULT_CONFIG_PATH, CONFIG_PATH)
-            print(f"初始化配置文件: {CONFIG_PATH}")
-        except Exception as e:
-            print(f"初始化配置文件失败: {e}")
+    ensure_runtime_config_exists(CONFIG_PATH, DEFAULT_CONFIG_PATH)
 
 
 _ensure_runtime_config_exists()
@@ -266,10 +240,6 @@ DETECT_INTERVAL_SEC = config.get('detect_interval_sec', 0.2)  # 检测间隔秒�
 LITTLE_JOKER_SHOWN = config.get('little_joker_shown', "🃟")
 BIG_JOKER_SHOWN = config.get('big_joker_shown', "🃏")
 
-# ==================== 高级设置选项常量 ====================
-CONFIDENCE_OPTIONS: tuple[float, ...] = (0.4, 0.45, 0.5, 0.55, 0.6, 0.65, 0.7, 0.75, 0.8)
-LAYOUT_REFERENCE_LIMIT_OPTIONS: tuple[int, ...] = (5, 6, 7, 8, 9, 10)
-
 # ==================== YOLO模型配置 ====================
 YOLO_CONFIDENCE_THRESHOLD = config.get('yolo_confidence_threshold', 0.6)  # YOLO 置信度阈值
 YOLO_IOU_THRESHOLD = config.get('yolo_iou_threshold', 0.45)
@@ -364,10 +334,6 @@ if PANEL_ARRANGEMENT not in ('vertical', 'horizontal'):
     raise ValueError('panel_arrangement 必须是 vertical 或 horizontal')
 
 # 开局触发方式：bottom_only（仅底牌，默认）或 hand_only（仅手牌）；旧配置 bottom_or_hand 启动时平滑兼容为 hand_only。
-OPENING_TRIGGER_OPTIONS: tuple[tuple[str, str], ...] = (
-    ('bottom_only', '仅底牌'),
-    ('hand_only', '仅手牌'),
-)
 _raw_opening_trigger = config.get('opening_trigger', 'bottom_only')
 if not isinstance(_raw_opening_trigger, str):
     raise TypeError('opening_trigger 必须是字符串')
@@ -377,54 +343,9 @@ if _raw_opening_trigger not in ('bottom_only', 'hand_only'):
     raise ValueError('opening_trigger 必须是 bottom_only 或 hand_only')
 OPENING_TRIGGER = _raw_opening_trigger
 
-class _LayoutOptions(TypedDict, total=False):
-    """兼容旧配置的可选布局字段。
-
-    Attributes:
-        mode: manual 使用矩形；auto 只使用窗口标题。
-    """
-
-    mode: str
-
-
-class LayoutConfig(_LayoutOptions):
-    """可跨进程传递的布局。
-
-    Attributes:
-        window_title: 截图窗口标题。
-        layout: 区域名到归一化矩形的映射。
-        mode: 可选的 manual/auto 模式，缺省为 manual。
-    """
-
-    window_title: str
-    layout: dict[str, list[float]]
-
-
-_SETTING_FIELDS: dict[str, tuple[str, type]] = {
-    "device_choice": ("DEVICE_CHOICE", str),
-    "yolo_model_name": ("YOLO_MODEL_NAME", str),
-    "yolo_confidence_threshold": ("YOLO_CONFIDENCE_THRESHOLD", float),
-    "yolo_iou_threshold": ("YOLO_IOU_THRESHOLD", float),
-    "reset_time": ("RESET_TIME", float),
-    "frame_length": ("FRAME_LENGTH", int),
-    "detect_interval_sec": ("DETECT_INTERVAL_SEC", float),
-    "always_on_top": ("ALWAYS_ON_TOP", bool),
-    "show_played_cards": ("SHOW_PLAYED_CARDS", bool),
-    "panel_arrangement": ("PANEL_ARRANGEMENT", str),
-    "opening_trigger": ("OPENING_TRIGGER", str),
-    "debug_mode": ("DEBUG_MODE", bool),
-    "show_current_screenshot": ("SHOW_CURRENT_SCREENSHOT", bool),
-    "layout_reference_limit": ("LAYOUT_REFERENCE_LIMIT", int),
-    "show_layout_status": ("SHOW_LAYOUT_STATUS", bool),
-    "show_timing": ("SHOW_TIMING", bool),
-    "packed_inference": ("PACKED_INFERENCE", bool),
-    "full_diagnostics": ("FULL_DIAGNOSTICS", bool),
-    "diagnostic_disk_gib": ("DIAGNOSTIC_DISK_GIB", float),
-}
-
 
 def _validate_setting(key: str, value: object) -> None:
-    """校验可编辑标量设置。
+    """校验可编辑标量设置（自动读取当前 CPU_ONLY_BUILD 标志）。
 
     Args:
         key: YAML 配置键。
@@ -434,35 +355,7 @@ def _validate_setting(key: str, value: object) -> None:
         TypeError: 值类型不符合定义。
         ValueError: 键未知、数值越界或名称为空。
     """
-    if key not in _SETTING_FIELDS:
-        raise ValueError(f"未知设置: {key}")
-    expected = _SETTING_FIELDS[key][1]
-    valid = type(value) is expected
-    if expected is float:
-        valid = type(value) in (float, int)
-    if not valid:
-        raise TypeError(f"{key} 必须是 {expected.__name__}")
-    if isinstance(value, (float, int)) and not isinstance(value, bool):
-        if not isfinite(value) or value <= 0:
-            raise ValueError(f"{key} 必须是有限正数")
-        if key in ("yolo_confidence_threshold", "yolo_iou_threshold") and value > 1:
-            raise ValueError(f"{key} 不能大于 1")
-        if key == 'diagnostic_disk_gib' and not 0.1 <= value <= 1024:
-            raise ValueError('诊断磁盘额度必须在0.1至1024 GiB之间')
-        if key == 'diagnostic_disk_gib' and abs(value*100-round(value*100)) > 1e-6:
-            raise ValueError('诊断磁盘额度最多保留两位小数')
-        if key == 'layout_reference_limit' and not 5 <= value <= 10:
-            raise ValueError('布局参考图保留张数必须在 5 到 10 之间')
-    if isinstance(value, str) and not value.strip():
-        raise ValueError(f"{key} 不能为空")
-    if key == "device_choice" and value not in ("cpu", "cuda"):
-        raise ValueError("设备必须是 cpu 或 cuda")
-    if key == 'device_choice' and CPU_ONLY_BUILD and value != 'cpu':
-        raise ValueError('当前是CPU版，使用GPU请下载CPU/GPU版')
-    if key == "panel_arrangement" and value not in ("vertical", "horizontal"):
-        raise ValueError('界面排列只能是 vertical 或 horizontal')
-    if key == "opening_trigger" and value not in ("bottom_only", "hand_only"):
-        raise ValueError('开局触发只能是 bottom_only 或 hand_only')
+    _validate_setting_value(key, value, cpu_only_build=CPU_ONLY_BUILD)
 
 
 def diagnostic_disk_bytes() -> int:
@@ -470,6 +363,7 @@ def diagnostic_disk_bytes() -> int:
 
     Returns:
         可用于诊断文件总配额的字节数，不预分配硬盘。
+
     Raises:
         TypeError: 配置不是数值。
         ValueError: 非有限值或超出允许范围。
@@ -491,35 +385,7 @@ def validate_layout(value: object) -> LayoutConfig:
         TypeError: 标题、区域或坐标类型错误。
         ValueError: 标题为空、缺少牌区或矩形越界。
     """
-    if not isinstance(value, Mapping):
-        raise TypeError("布局必须是字典")
-    title = value.get("window_title")
-    regions = value.get("layout")
-    if not isinstance(title, str) or not isinstance(regions, Mapping):
-        raise TypeError("布局必须包含字符串窗口标题和区域字典")
-    if not title.strip():
-        raise ValueError("窗口标题不能为空")
-    mode = value.get("mode", "manual")
-    if not isinstance(mode, str):
-        raise TypeError("布局模式必须是字符串")
-    if mode not in ("manual", "auto"):
-        raise ValueError("布局模式必须是 manual 或 auto")
-    if mode == "auto":
-        return {"window_title": title, "layout": {}, "mode": "auto"}
-    normalized: dict[str, list[float]] = {}
-    for region in LAYOUT_REGIONS:
-        key = region["key"]
-        coords = regions.get(key)
-        if not isinstance(coords, (tuple, list)) or len(coords) != 4:
-            raise ValueError(f"区域 {key} 必须包含四个坐标")
-        if any(type(x) not in (int, float) for x in coords):
-            raise TypeError(f"区域 {key} 坐标必须是数字")
-        box = [float(x) for x in coords]
-        x1, y1, x2, y2 = box
-        if not (0 <= x1 < x2 <= 1 and 0 <= y1 < y2 <= 1):
-            raise ValueError(f"区域 {key} 坐标必须在 0~1 内且矩形非空")
-        normalized[key] = box
-    return {"window_title": title, "layout": normalized}
+    return _validate_layout_with_regions(value, LAYOUT_REGIONS)
 
 
 def _save_values(updates: Mapping[str, object]) -> None:

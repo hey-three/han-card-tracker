@@ -146,6 +146,21 @@ class PipelineTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "device failed"):
             self.pipeline.detect(None, self.detector, self.regions)
 
+    def test_restore_result_avoids_image_copy_and_preserves_detections(self) -> None:
+        """坐标还原构造轻量零图像拷贝结果，不依赖整图 RGB/BGR 拷贝即可被后续链路读取。"""
+        from core.types import build_restored_result, read_detections
+
+        raw = raw_result([self.card])
+        raw.path = "test.png"
+        restored = build_restored_result(raw, (1920, 1080), [self.card])
+        self.assertEqual(restored.orig_shape, (1080, 1920))
+        self.assertEqual(restored.path, "test.png")
+        self.assertEqual(len(restored.boxes), 1)
+        parsed = read_detections(restored)
+        self.assertEqual(len(parsed), 1)
+        self.assertEqual(parsed[0].name, self.card.name)
+        self.assertEqual(parsed[0].bbox, self.card.bbox)
+
 
 if __name__ == "__main__":
     unittest.main()

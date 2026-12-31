@@ -4,22 +4,28 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from copy import deepcopy
-from io import BytesIO
-from pathlib import Path
 from typing import TYPE_CHECKING, cast
 import time
 import traceback
 
 import config.settings as settings
 from config.packing_profile import PACKED_INPUT_SIZE, stage_selection
-from core.diagnostics import DiagnosticFrame, DiagnosticRecorder, boxes_json
-from core.diagnostics.state import decision_reasons, tracker_snapshot
+from core.diagnostics import DiagnosticFrame, DiagnosticRecorder
+from core.diagnostics.controller_bridge import (
+    build_diagnostic_context,
+    capture_light_state,
+    fail_diagnostic_trace,
+    finalize_diagnostic_trace,
+    prepare_diagnostic_trace,
+    record_diagnostic_payload,
+    sync_diagnostic_round,
+)
 from core.games import create_tracker
 from core.games.base_tracker import BaseCardTracker
 from core.games.doudizhu import DoudizhuTracker
 from core.layout.auto_layout import AutoLayoutAnalyzer, LayoutObservation, read_yolo_boxes
 from core.layout.layout_analyzer import LayoutAnalyzer
-from core.layout.preview_regions import preview_regions
+from core.layout.preview_regions import build_preview_regions, encode_preview_jpeg
 from core.packing.packed_pipeline import PackedPipeline
 from core.types import Box, read_detections
 from core.vision.detection_filter import resolve_duplicate_detections
@@ -161,13 +167,12 @@ class GameController:
         Args:
             before_state: 本帧更新前的Tracker状态。
         """
-        recorder = getattr(self, 'diagnostics', None)
-        if recorder is None or recorder.status().get('state') not in ('starting', 'recording', 'backpressure'):
-            return
-        if self.tracker.state != settings.WAIT_BEGIN and (before_state == settings.WAIT_BEGIN
-                or getattr(self, '_diagnostic_round', 0) == 0):
-            self._diagnostic_round = getattr(self, '_diagnostic_round', 0)+1
-            recorder.note_round(self._diagnostic_round, before_state == settings.WAIT_BEGIN)
+        self._diagnostic_round = sync_diagnostic_round(
+            getattr(self, "diagnostics", None),
+            getattr(self, "_diagnostic_round", 0),
+            before_state,
+            self.tracker.state,
+        )
 
     def _diagnostic_context(self) -> dict[str, object]:
         """冻结当前选中布局和参数，不复制整个用户配置。
@@ -175,20 +180,13 @@ class GameController:
         Returns:
             请求标识、模型与布局的可序列化上下文。
         """
-        model = getattr(self.yolo_inferencer, 'model', None)
-        artifact = getattr(model, 'model', None)
-        if not isinstance(artifact, (str, Path)):
-            artifact = getattr(model, 'ckpt_path', None)
-        model_input = getattr(self.yolo_inferencer, 'input_description', None)
-        return {'request_id': self.request_context[0], 'generation': self.request_context[1],
-                'game': self.game_name, 'layout_name': self.layout_name, 'layout': deepcopy(self.layout_config),
-                'weight_path': settings.YOLO_MODEL_PATH, 'model': settings.YOLO_MODEL_NAME,
-                'artifact_path': str(artifact) if isinstance(artifact, (str, Path)) else None,
-                'model_input': model_input if isinstance(model_input, dict) else None,
-                'device': settings.DEVICE_CHOICE, 'frame_length': settings.FRAME_LENGTH,
-                'reset_time': settings.RESET_TIME, 'confidence': settings.YOLO_CONFIDENCE_THRESHOLD,
-                'iou': settings.YOLO_IOU_THRESHOLD, 'packed_inference': settings.PACKED_INFERENCE,
-                'class_mapping': dict(settings.YOLO_TO_CARD_MAPPING)}
+        return build_diagnostic_context(
+            request_context=self.request_context,
+            game_name=self.game_name,
+            layout_name=self.layout_name,
+            layout_config=self.layout_config,
+            yolo_inferencer=self.yolo_inferencer,
+        )
 
     def _model_canvas_size(self) -> tuple[int, int]:
         """读取所选模型的画布宽高，兼容旧检测器和测试替身。
@@ -212,18 +210,8 @@ class GameController:
         """
         controller_started = time.perf_counter()
         recorder = getattr(self, 'diagnostics', None)
-        trace = recorder.begin_frame({}) if recorder else None
-        started = time.perf_counter()
-        before_light = (self.tracker.state, dict(self.tracker.remain_cards),
-                        {key: len(value) for key, value in self.tracker.show_cards.items()}) if recorder else None
-        if trace:
-            try:
-                trace.payload['context'] = self._diagnostic_context()
-                trace.payload['before'] = tracker_snapshot(self.tracker)
-            except Exception as exc:
-                trace.owner.pause('state_snapshot_failed: '+str(exc), cast(int, trace.payload['frame_id']))
-                trace.cancel()
-        preparation_ms = (time.perf_counter()-started)*1000
+        before_light = capture_light_state(self.tracker) if recorder else None
+        trace, preparation_ms = prepare_diagnostic_trace(recorder, self._diagnostic_context, self.tracker)
         try:
             result = self._detect_frame(trace)
         except Exception:
@@ -232,36 +220,23 @@ class GameController:
                 if before_light is not None:
                     self._sync_diagnostic_round(before_light[0])
                 recorder.daily.write('detect_failed', frame_id=recorder.frame_id, error=error)
-            if trace:
-                try:
-                    trace.finish({'error': error, 'after': tracker_snapshot(self.tracker),
-                                  'round_id': getattr(self, '_diagnostic_round', 0)})
-                except Exception as exc:
-                    trace.owner.pause('state_snapshot_failed: '+str(exc), cast(int, trace.payload['frame_id']))
-                    trace.cancel()
+            fail_diagnostic_trace(trace, self.tracker, getattr(self, '_diagnostic_round', 0), error)
             raise
         if recorder:
-            after_light = (self.tracker.state, dict(self.tracker.remain_cards),
-                           {key: len(value) for key, value in self.tracker.show_cards.items()})
+            after_light = capture_light_state(self.tracker)
             if before_light is not None:
                 self._sync_diagnostic_round(before_light[0])
             if before_light != after_light:
                 recorder.daily.write('state_changed', frame_id=recorder.frame_id, state=self.tracker.state,
                                      remaining=self.tracker.remain_cards, played=self.tracker.show_cards,
                                      initial_hand=list(getattr(self.tracker, '_initial_hand', [])))
-        if trace and not trace.cancelled:
-            started = time.perf_counter()
-            try:
-                after = tracker_snapshot(self.tracker)
-                before = cast(dict[str, object], trace.payload['before'])
-                reasons = decision_reasons(before, after, cast(dict[str, list[str]], trace.payload['frame_data']),
-                                           cast(list[str], trace.payload['known_regions']),
-                                           bool(trace.payload['valid_frame']), settings.FRAME_LENGTH)
-                trace.finish({'after': after, 'round_id': getattr(self, '_diagnostic_round', 0), 'reasons': reasons, 'performance': dict(self.last_performance), 'error': ''})
-            except Exception as exc:
-                trace.owner.pause('state_snapshot_failed: '+str(exc), cast(int, trace.payload['frame_id']))
-                trace.cancel()
-            self.last_performance['diagnostic_snapshot_ms'] = preparation_ms+trace.capture_ms+(time.perf_counter()-started)*1000
+        finalize_diagnostic_trace(
+            trace,
+            self.tracker,
+            getattr(self, '_diagnostic_round', 0),
+            self.last_performance,
+            preparation_ms,
+        )
         self.last_performance["controller_ms"] = (time.perf_counter()-controller_started)*1000
         return result
 
@@ -345,12 +320,10 @@ class GameController:
                 trace=trace, joker_labels=joker_labels, jack_labels=jack_labels,
             )
         detected = time.perf_counter()
-        preview_started = time.perf_counter()
-        if settings.SHOW_CURRENT_SCREENSHOT and self.packed_pipeline.last_input is not None:
-            image_buffer = BytesIO()
-            self.packed_pipeline.last_input.convert("RGB").save(image_buffer, format="JPEG", quality=75)
-            self.last_screenshot_jpeg = image_buffer.getvalue()
-        preview_ms = (time.perf_counter()-preview_started)*1000
+        if settings.SHOW_CURRENT_SCREENSHOT:
+            self.last_screenshot_jpeg, preview_ms = encode_preview_jpeg(self.packed_pipeline.last_input)
+        else:
+            preview_ms = 0.0
         valid_frame = img is not None and raw_result is not None and getattr(raw_result, "boxes", None) is not None
         size = img.size if img is not None and valid_frame else (0, 0)
         cards = read_yolo_boxes(raw_result, size)
@@ -409,16 +382,18 @@ class GameController:
                                      layout_save_ms=(finished-detected)*1000-preview_ms, pipeline_ms=(finished-started)*1000)
         if settings.DEBUG_MODE:
             print(f"[Pipeline] {self.packed_pipeline.route} {self.last_performance}")
-        if trace and not trace.cancelled:
-            try:
-                trace.payload.update(region_boxes=deepcopy(region_boxes), selected_regions=list(names),
-                                     source_size=list(img.size) if img else None,
-                                     frame_data=deepcopy(frame_data), known_regions=sorted(known_regions or []),
-                                     valid_frame=valid_frame, final_boxes=boxes_json(raw_result),
-                                     route=self.packed_pipeline.route, layout_status=self.layout_status)
-            except Exception as exc:
-                trace.owner.pause('result_snapshot_failed: '+str(exc), cast(int, trace.payload['frame_id']))
-                trace.cancel()
+        record_diagnostic_payload(
+            trace,
+            region_boxes=region_boxes,
+            selected_regions=names,
+            source_size=img.size if img else None,
+            frame_data=frame_data,
+            known_regions=known_regions,
+            valid_frame=valid_frame,
+            raw_result=raw_result,
+            route=self.packed_pipeline.route,
+            layout_status=self.layout_status,
+        )
         return remain_cards, zone_cards, yolo_ms
 
     def _update_preview_regions(
@@ -435,22 +410,14 @@ class GameController:
         """
         if self.last_screenshot_jpeg is None:
             return 0.0
-        overlay_started = time.perf_counter()
-        if isinstance(self.layout_analyzer, AutoLayoutAnalyzer) and observation is not None:
-            self.last_screenshot_regions = preview_regions(
-                {}, observed=observation.regions, search=self.layout_analyzer.preview_search_regions,
-                fixed={"landlord_cards": self.layout_analyzer.bottom_region},
-            )
-        else:
-            preview_layout = (
-                self.layout_config["layout"]
-                if self.packed_pipeline.last_input_plan is None
-                else {key: self.layout_config["layout"][key] for key in names}
-            )
-            self.last_screenshot_regions = preview_regions(
-                preview_layout, plan=self.packed_pipeline.last_input_plan,
-            )
-        return (time.perf_counter() - overlay_started) * 1000
+        self.last_screenshot_regions, elapsed_ms = build_preview_regions(
+            self.layout_analyzer,
+            self.layout_config,
+            names,
+            observation,
+            self.packed_pipeline.last_input_plan,
+        )
+        return elapsed_ms
 
     def reset(self) -> None:
         """重置记牌器和自动布局参照到初始状态。"""

@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from math import isfinite
 from typing import Protocol, cast
 
@@ -61,6 +61,131 @@ class YoloResult(Protocol):
 
     boxes: YoloBoxes | None
     names: Mapping[int, str]
+
+
+class _CpuListTensor:
+    """兼容 YOLO 张量 ``.cpu().tolist()`` 调用链的纯 Python 轻量包装。"""
+
+    def __init__(self, data: list[list[float]] | list[float]) -> None:
+        """保存已构造好的坐标或标量列表。
+
+        Args:
+            data: 二维坐标列表或一维数值列表。
+        """
+        self._data = data
+
+    def cpu(self) -> _CpuListTensor:
+        """返回自身，无需张量拷贝或设备迁移。
+
+        Returns:
+            当前轻量包装实例。
+        """
+        return self
+
+    def tolist(self) -> list[list[float]] | list[float]:
+        """返回底层 Python 列表。
+
+        Returns:
+            二维坐标或一维数值列表。
+        """
+        return self._data
+
+
+class RestoredBoxes:
+    """零拷贝原图检测框容器，满足 ``YoloBoxes`` 读取协议。
+
+    Attributes:
+        xyxy: 像素边界列表包装。
+        cls: 类别索引列表包装。
+        conf: 置信度列表包装。
+    """
+
+    def __init__(self, xyxy: list[list[float]], cls: list[float], conf: list[float]) -> None:
+        """按检测框顺序构造轻量坐标与分数容器。
+
+        Args:
+            xyxy: 每个目标的 ``[x1, y1, x2, y2]`` 像素坐标列表。
+            cls: 每个目标对应的类别编号列表。
+            conf: 每个目标对应的置信度列表。
+
+        Raises:
+            ValueError: 三个列表长度不一致。
+        """
+        if not len(xyxy) == len(cls) == len(conf):
+            raise ValueError("坐标、类别与置信度数量必须一致")
+        self.xyxy = _CpuListTensor(xyxy)
+        self.cls = _CpuListTensor(cls)
+        self.conf = _CpuListTensor(conf)
+
+    def __len__(self) -> int:
+        """返回检测框数量。"""
+        return len(self.cls._data)
+
+
+class RestoredResult:
+    """零图像拷贝的原图坐标还原结果，避免构造整图 BGR 数组。
+
+    Attributes:
+        names: 类别编号到 YOLO 标签的映射。
+        boxes: 轻量检测框容器。
+        orig_shape: 原图高宽 ``(height, width)``。
+        path: 原始结果路径元数据。
+    """
+
+    def __init__(
+        self,
+        names: Mapping[int, str],
+        boxes: RestoredBoxes,
+        orig_shape: tuple[int, int] = (0, 0),
+        path: str = "",
+    ) -> None:
+        """初始化零图像拷贝结果对象。
+
+        Args:
+            names: 类别编号到名称映射。
+            boxes: 已还原的原图坐标框容器。
+            orig_shape: 原图 ``(高, 宽)``。
+            path: 可选路径元数据。
+        """
+        self.names: dict[int, str] = {int(k): str(v) for k, v in names.items()}
+        self.boxes: RestoredBoxes = boxes
+        self.orig_shape: tuple[int, int] = orig_shape
+        self.path: str = path
+
+
+def build_restored_result(raw: object, image_size: tuple[int, int], cards: Sequence[Detection]) -> RestoredResult:
+    """构造零图像拷贝的原图检测结果，供拼图还原与同位置去重复用。
+
+    Args:
+        raw: 当前模型画布结果，须提供 ``names`` 类别映射。
+        image_size: 原图 ``(width, height)`` 像素尺寸。
+        cards: 已恢复或过滤后的原图像素检测框序列。
+
+    Returns:
+        零图像拷贝的轻量 ``RestoredResult`` 对象。
+
+    Raises:
+        TypeError: ``raw`` 缺少合法的 ``names`` 类别映射。
+    """
+    raw_names = getattr(raw, "names", None)
+    if not isinstance(raw_names, Mapping):
+        raise TypeError("原始结果必须提供类别名称映射")
+    names: dict[int, str] = {int(k): str(v) for k, v in raw_names.items()}
+    indices = {name: index for index, name in names.items()}
+    xyxy: list[list[float]] = []
+    cls_ids: list[float] = []
+    confs: list[float] = []
+    for card in cards:
+        xyxy.append([card.bbox[0], card.bbox[1], card.bbox[2], card.bbox[3]])
+        cls_ids.append(float(indices[card.name]))
+        confs.append(float(card.confidence))
+    orig_shape = (int(image_size[1]), int(image_size[0]))
+    return RestoredResult(
+        names=names,
+        boxes=RestoredBoxes(xyxy, cls_ids, confs),
+        orig_shape=orig_shape,
+        path=str(getattr(raw, "path", "") or ""),
+    )
 
 
 class Detection:

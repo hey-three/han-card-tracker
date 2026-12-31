@@ -1,12 +1,19 @@
 """生成只供UI绘制的预览区域元数据，不改变模型输入像素。"""
 
-from collections.abc import Mapping, Sequence
-from typing import cast
+from __future__ import annotations
 
-from core.layout.auto_layout import CardBox
+from collections.abc import Mapping, Sequence
+from io import BytesIO
+import time
+from typing import TYPE_CHECKING, cast
+
+from core.layout.auto_layout import AutoLayoutAnalyzer, CardBox, LayoutObservation
 from core.packing.frame_packing import PackingPlan
 from core.packing.square_packing import _source_rects
 from core.types import Box, Rect
+
+if TYPE_CHECKING:
+    from PIL import Image
 
 
 PACKED_PREVIEW_PREFIX = 'packed:'
@@ -69,3 +76,59 @@ def preview_regions(
         key = f'{PACKED_PREVIEW_PREFIX}{index}:{"+".join(matches)}'
         overlays[key] = (left/width, top/height, right/width, bottom/height)
     return overlays
+
+
+def encode_preview_jpeg(image: Image.Image | None, *, quality: int = 75) -> tuple[bytes | None, float]:
+    """将实际送检图像编码为 JPEG 预览字节流并返回编码耗时毫秒。
+
+    Args:
+        image: 最近一次模型输入图像；为 ``None`` 时不编码。
+        quality: JPEG 压缩质量，默认 75。
+
+    Returns:
+        ``(jpeg_bytes, elapsed_ms)`` 二元组。
+    """
+    if image is None:
+        return None, 0.0
+    started = time.perf_counter()
+    image_buffer = BytesIO()
+    image.convert("RGB").save(image_buffer, format="JPEG", quality=quality)
+    return image_buffer.getvalue(), (time.perf_counter() - started) * 1000
+
+
+def build_preview_regions(
+    layout_analyzer: object,
+    layout_config: Mapping[str, object],
+    names: Sequence[str],
+    observation: LayoutObservation | None,
+    last_input_plan: PackingPlan | None,
+) -> tuple[dict[str, Box], float]:
+    """按当前布局模式与实际输入构建只读预览区域边界，并返回构建耗时毫秒。
+
+    Args:
+        layout_analyzer: 当前手动或自动布局分析器。
+        layout_config: 已验证的布局配置。
+        names: 手动布局本帧实际参与的区域键序列。
+        observation: 自动布局本帧观测结果；手动布局为 ``None``。
+        last_input_plan: 最近一次实际拼图规划；整图或回退为 ``None``。
+
+    Returns:
+        ``(regions, elapsed_ms)`` 二元组。
+    """
+    started = time.perf_counter()
+    if isinstance(layout_analyzer, AutoLayoutAnalyzer) and observation is not None:
+        regions = preview_regions(
+            {},
+            observed=observation.regions,
+            search=layout_analyzer.preview_search_regions,
+            fixed={"landlord_cards": layout_analyzer.bottom_region},
+        )
+    else:
+        raw_layout = cast(Mapping[str, Sequence[float]], layout_config["layout"])
+        preview_layout = (
+            raw_layout
+            if last_input_plan is None
+            else {key: raw_layout[key] for key in names}
+        )
+        regions = preview_regions(preview_layout, plan=last_input_plan)
+    return regions, (time.perf_counter() - started) * 1000

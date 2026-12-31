@@ -10,17 +10,27 @@ from collections.abc import Callable
 from PySide6.QtCore import QEvent, QMargins, Qt, QTimer, Slot
 from PySide6.QtGui import QCloseEvent, QResizeEvent, QShowEvent
 from PySide6.QtWidgets import (
-    QWidget, QLabel, QVBoxLayout, QGridLayout, QMainWindow, QSizePolicy, QMessageBox,
-    QBoxLayout, QFrame, QStyle,
+    QWidget, QVBoxLayout, QMainWindow, QSizePolicy, QMessageBox, QStyle,
 )
-import shiboken6
 from core.inference_process import InferenceWorker
+from config.options import (
+    FRAME_LENGTH_OPTIONS,
+    INTERVAL_TEXT_OPTIONS,
+    INTERVAL_VALUES,
+    RESET_TIME_OPTIONS,
+)
 from config.settings import TOTAL_CARDS
-from utils.trans_yolo_names_to_string import trans_yolo_names_to_string
+from ui.card_board import (
+    HORIZONTAL_PANEL_MIN_WIDTH,
+    HORIZONTAL_WINDOW_WIDTH,
+    PLAYED_ZONE_TITLES,
+    CardBoardPanel,
+)
 from ui.layout_editor_dialog import LayoutEditorDialog
 from ui.auto_layout_dialog import AutoLayoutDialog
 from ui.settings_dialog import SettingsDialog
 from ui.settings_controller import SettingsController
+from ui.settings_coordinator import SettingsDialogCoordinator, is_widget_alive
 from ui.title_bar import MainTitleBar, clip_native_title_overlay, native_caption_button_width
 from ui.layout_status import compact_layout_status
 from ui.screenshot_preview import ScreenshotPreviewDialog
@@ -29,14 +39,6 @@ from utils.layout_editor.reference_store import delete_reference_images, prune_a
 from utils.layout_editor.service import list_visible_window_titles
 import config.settings as settings
 import time
-
-
-INTERVAL_TEXT_OPTIONS = ["0.1秒", "0.15秒", "0.2秒", "0.25秒", "0.3秒", "0.35秒", "0.4秒", "0.45秒", "0.5秒"]
-RESET_TIME_OPTIONS = [1.0, 1.5, 2.0, 2.5, 3.0, 3.5, 4.0, 4.5, 5.0]
-FRAME_LENGTH_OPTIONS = [1, 2, 3, 4, 5, 6]
-HORIZONTAL_WINDOW_WIDTH = 900
-HORIZONTAL_PANEL_MIN_WIDTH = 440
-PLAYED_ZONE_TITLES = {"left": "上", "self": "本", "right": "下"}
 
 
 class CardUI(QMainWindow):
@@ -147,96 +149,22 @@ class CardUI(QMainWindow):
         self._title_bar_update_timer.setSingleShot(True)
         self._title_bar_update_timer.timeout.connect(self._refresh_title_bar_geometry)
 
-        self.grid = QGridLayout() # 创建一个网格布局对象（QGridLayout）
-        self.grid.setHorizontalSpacing(4)
-        self.grid.setVerticalSpacing(4) #行与行之间的垂直间距（单位：像素）。
-        # root.addLayout(self.grid)
-
         # -------------------------
-        # 第一大行：显示扑克牌和数量
+        # 余牌与出牌历史复合面板（封装网格、三家出牌标签与增量刷新）
         # -------------------------
-        self.content_layout = QBoxLayout(QBoxLayout.Direction.TopToBottom)
-        self.content_layout.setContentsMargins(4, 1, 4, 0)
-        self.content_layout.setSpacing(5)
+        self.board = CardBoardPanel(self.central_widget, TOTAL_CARDS)
+        self.card_order = self.board.card_order
+        self.grid = self.board.grid
+        self.content_layout = self.board.content_layout
+        self.card_panel = self.board.card_panel
+        self.card_panel_layout = self.board.card_panel_layout
+        self.played_panel = self.board.played_panel
+        self.second_row_layout = self.board.second_row_layout
+        self.played_cards_labels = self.board.played_cards_labels
+        self.name_labels = self.board.name_labels
+        self.count_labels = self.board.count_labels
         self.root_layout.addLayout(self.content_layout)
-
-        self.card_panel = QFrame(self.central_widget)
-        self.card_panel.setObjectName("CardCountPanel")
-        self.card_panel.setAccessibleName("剩余牌数")
-        self.card_panel_layout = QVBoxLayout(self.card_panel)
-        self.card_panel_layout.setContentsMargins(5, 4, 5, 4)
-        self.card_panel_layout.addLayout(self.grid)
-        self.content_layout.addWidget(self.card_panel)
-
-        # -------------------------
-        # 第二大行：显示上家、本家、下家的三行字符串
-        # -------------------------
-        self.played_panel = QFrame(self.central_widget)
-        self.played_panel.setObjectName("PlayedCardsPanel")
-        self.played_panel.setAccessibleName("出牌记录")
-        self.second_row_layout = QVBoxLayout(self.played_panel)
-        self.second_row_layout.setContentsMargins(4, 4, 4, 4)
-        self.second_row_layout.setSpacing(3)
-        self.content_layout.addWidget(self.played_panel)
-
-        # 初始化出牌标签（从游戏配置动态生成）
-        self.played_cards_labels: dict[str, QLabel] = {}
-        for zone in settings.PLAYED_ZONES:
-            key = zone["key"]
-            label = zone["label"]
-            lbl = QLabel(f"{PLAYED_ZONE_TITLES.get(key, label[:1])}  ")
-            lbl.setAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
-            lbl.setObjectName("InfoLabel")
-            lbl.setTextFormat(Qt.TextFormat.PlainText)
-            lbl.setMinimumWidth(0)
-            lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
-            self.played_cards_labels[key] = lbl
-
-        # 根据设置决定是否显示玩家所出的牌
         self._update_played_cards_visibility()
-
-        # -------------------------
-        # 保存 label 引用：后续更新用（保持你原逻辑）
-        # name_labels：牌名 QLabel
-        # count_labels：数量 QLabel
-        # -------------------------
-        self.name_labels: dict[str, QLabel] = {}
-        self.count_labels: dict[str, QLabel] = {}
-
-        # -------------------------
-        # 创建两行：
-        # row 0：牌名
-        # row 1：数量
-        # -------------------------
-        for col, card in enumerate(self.card_order):
-            # --- 牌名 ---
-            name = QLabel(str(card))
-            name.setAlignment(Qt.AlignmentFlag.AlignCenter)
-
-            # 给 QLabel 设置 objectName，方便 QSS 精准匹配
-            # （QSS 中使用 #CardNameLabel 来选中）
-            name.setObjectName("CardNameLabel")
-
-            # 牌名也需要区分"已用完"状态（v<=0 时变灰）
-            # 用 dynamicProperty：depleted=True/False，让 QSS 控制颜色
-            name.setProperty("depleted", False)
-
-            self.grid.addWidget(name, 0, col)
-            self.name_labels[card] = name
-
-            # --- 数量 ---
-            cnt = QLabel(str(TOTAL_CARDS.get(card, 0)))
-            cnt.setAlignment(Qt.AlignmentFlag.AlignCenter)
-
-            # 数量 label 同样设置 objectName，QSS 中用 #CardCountLabel
-            cnt.setObjectName("CardCountLabel")
-            cnt.setProperty("depleted", False)
-
-            self.grid.addWidget(cnt, 1, col)
-            self.count_labels[card] = cnt
-
-        # 加载布局配置选项（现在在设置对话框中加载）
-        # self._load_layout_options()
 
         # -------------------------
         # 多进程推理 worker
@@ -266,16 +194,12 @@ class CardUI(QMainWindow):
         self.timer.setInterval(int(self.detect_interval_sec * 1000))
         self.timer.timeout.connect(self.request_one_update)
 
-        self._is_settings_open = False
-
-        # UI 刷新缓存：仅在状态变化时更新文本/样式，减少主线程开销
-        self._last_count_values: dict[str, int] = {}
-        self._last_depleted_values: dict[str, bool] = {}
-        self._last_played_signature: tuple[tuple[str, tuple[tuple[str, ...], ...]], ...] | None = None
-
-        self._settings_dialog: SettingsDialog | None = None
-        self._active_layout_editor: LayoutEditorDialog | None = None
-        self._active_auto_layout_dialog: AutoLayoutDialog | None = None
+        self.settings_coordinator = SettingsDialogCoordinator(
+            self,
+            layout_editor_factory=lambda *args, **kwargs: LayoutEditorDialog(*args, **kwargs),
+            auto_layout_factory=lambda *args, **kwargs: AutoLayoutDialog(*args, **kwargs),
+            window_titles_provider=lambda: list_visible_window_titles(),
+        )
         self.settings_controller = SettingsController(self.worker, self)
         self.settings_controller.failed.connect(self._on_settings_error)
         self.settings_controller.applied.connect(self._refresh_open_settings)
@@ -284,6 +208,46 @@ class CardUI(QMainWindow):
         self.worker.start()
         self._apply_panel_arrangement()
         self._apply_screenshot_preview_visibility()
+
+    @property
+    def _is_settings_open(self) -> bool:
+        """返回当前是否存在未关闭的设置会话。"""
+        return self.settings_coordinator.is_settings_open
+
+    @_is_settings_open.setter
+    def _is_settings_open(self, value: bool) -> None:
+        """更新设置会话打开标志。"""
+        self.settings_coordinator.is_settings_open = bool(value)
+
+    @property
+    def _settings_dialog(self) -> SettingsDialog | None:
+        """返回当前设置对话框引用。"""
+        return self.settings_coordinator.settings_dialog
+
+    @_settings_dialog.setter
+    def _settings_dialog(self, value: SettingsDialog | None) -> None:
+        """设置当前设置对话框引用（供单测与协调器复用）。"""
+        self.settings_coordinator.settings_dialog = value
+
+    @property
+    def _active_layout_editor(self) -> LayoutEditorDialog | None:
+        """返回当前打开的手动布局编辑器引用。"""
+        return self.settings_coordinator.active_layout_editor
+
+    @_active_layout_editor.setter
+    def _active_layout_editor(self, value: LayoutEditorDialog | None) -> None:
+        """设置当前打开的手动布局编辑器引用。"""
+        self.settings_coordinator.active_layout_editor = value
+
+    @property
+    def _active_auto_layout_dialog(self) -> AutoLayoutDialog | None:
+        """返回当前打开的自动布局对话框引用。"""
+        return self.settings_coordinator.active_auto_layout_dialog
+
+    @_active_auto_layout_dialog.setter
+    def _active_auto_layout_dialog(self, value: AutoLayoutDialog | None) -> None:
+        """设置当前打开的自动布局对话框引用。"""
+        self.settings_coordinator.active_auto_layout_dialog = value
 
     def on_settings_clicked(self) -> None:
         """点击设置按钮时打开既有设置对话框。"""
@@ -299,144 +263,15 @@ class CardUI(QMainWindow):
         Returns:
             非空且底层 C++ 对象未被销毁时为 True。
         """
-        return widget is not None and shiboken6.isValid(widget)
+        return is_widget_alive(widget)
 
     def _open_settings(self) -> None:
         """非模态打开设置窗口：主窗口仍可自由拖动，打开期间临时取消主窗口置顶。"""
-        if self._is_alive(self._active_layout_editor):
-            assert self._active_layout_editor is not None
-            self._active_layout_editor.show()
-            self._active_layout_editor.raise_()
-            self._active_layout_editor.activateWindow()
-            return
-        if self._is_alive(self._active_auto_layout_dialog):
-            assert self._active_auto_layout_dialog is not None
-            self._active_auto_layout_dialog.show()
-            self._active_auto_layout_dialog.raise_()
-            self._active_auto_layout_dialog.activateWindow()
-            return
-        if self._is_alive(self._settings_dialog):
-            assert self._settings_dialog is not None
-            self._settings_dialog.show()
-            self._settings_dialog.raise_()
-            self._settings_dialog.activateWindow()
-            return
-
-        self._is_settings_open = True
-        dialog = SettingsDialog(
-            None,
-            on_interval_change_callback=self.on_interval_changed,
-            on_layout_change_callback=self.on_layout_changed,
-            on_device_change_callback=self.on_device_changed,
-            on_reset_time_change_callback=self.on_reset_time_changed,
-            on_frame_length_change_callback=self.on_frame_length_changed,
-            on_always_on_top_change_callback=self.on_always_on_top_changed,
-            on_show_played_cards_change_callback=self.on_show_played_cards_changed,
-            on_debug_mode_change_callback=self.on_debug_mode_changed,
-            on_show_current_screenshot_change_callback=self.on_show_current_screenshot_changed,
-            on_show_timing_change_callback=self.on_show_timing_changed,
-            on_layout_editor_callback=self.on_layout_editor_clicked,
-            on_layout_delete_callback=self.on_layout_delete_clicked,
-            on_model_change_callback=self.on_model_changed,
-            on_confidence_change_callback=self.on_confidence_changed,
-        )
-        dialog.manual_inference_changed.connect(self.on_manual_inference_changed)
-        dialog.layout_reference_limit_changed.connect(self.on_layout_reference_limit_changed)
-        dialog.diagnostics_changed.connect(self.on_full_diagnostics_changed)
-        dialog.diagnostic_disk_changed.connect(self.on_diagnostic_disk_changed)
-
-        self._settings_dialog = dialog
-        dialog.auto_layout_requested.connect(lambda: self.on_auto_layout_clicked(dialog))
-        dialog.auto_layout_edit_requested.connect(lambda name: self.on_auto_layout_clicked(dialog, name))
-        dialog.layout_edit_requested.connect(lambda name: self.on_layout_editor_clicked(dialog, name))
-        dialog.layout_status_changed.connect(self.on_show_layout_status_changed)
-        dialog.panel_arrangement_changed.connect(self.on_panel_arrangement_changed)
-        dialog.opening_trigger_changed.connect(self.on_opening_trigger_changed)
-        dialog.finished.connect(self._on_settings_closed)
-        dialog.set_current_always_on_top(settings.ALWAYS_ON_TOP)
-        self._refresh_open_settings()
-
-        if bool(self.windowFlags() & Qt.WindowType.WindowStaysOnTopHint):
-            self._apply_always_on_top_state(False)
-
-        dialog.show()
-        dialog.raise_()
-        dialog.activateWindow()
-
-    def _on_settings_closed(self, _result: int = 0) -> None:
-        """设置窗口关闭后清理引用并按当前配置恢复主窗口置顶。
-
-        Args:
-            _result: 对话框结束码。
-        """
-        dialog = self._settings_dialog
-        self._settings_dialog = None
-        self._is_settings_open = False
-        if self._is_alive(dialog):
-            assert dialog is not None
-            dialog.deleteLater()
-        if not self._closing:
-            self._apply_always_on_top_state(settings.ALWAYS_ON_TOP)
-            self._start_timer_if_allowed()
+        self.settings_coordinator.open_settings()
 
     def _refresh_open_settings(self) -> None:
         """将已确认的运行设置显示到当前设置对话框。"""
-        dialog = self._settings_dialog
-        if not self._is_alive(dialog):
-            self._settings_dialog = None
-            return
-        assert dialog is not None
-        # 设置当前值
-        dialog.set_current_interval(f"{self.detect_interval_sec}秒")
-        layout_config = settings.WINDOW_LAYOUTS.get(self.layout_name, {})
-        layout_mode = "auto" if layout_config.get("mode") == "auto" else "manual"
-        dialog.refresh_layout_list(selected_name=self.layout_name)
-        dialog.set_current_layout_mode(layout_mode, str(layout_config.get("window_title", "")))
-
-        # 设置当前设备选择
-        from config.settings import DEVICE_CHOICE
-        dialog.set_current_device(DEVICE_CHOICE)
-
-        # 设置当前重置时间
-        from config.settings import RESET_TIME
-        dialog.set_current_reset_time(RESET_TIME)
-
-        # 设置当前帧长度
-        from config.settings import FRAME_LENGTH
-        dialog.set_current_frame_length(FRAME_LENGTH)
-
-        # 设置当前置顶与出牌显示状态
-        dialog.set_current_always_on_top(settings.ALWAYS_ON_TOP)
-        from config.settings import SHOW_PLAYED_CARDS
-        dialog.set_current_show_played_cards(SHOW_PLAYED_CARDS)
-        dialog.set_current_panel_arrangement(settings.PANEL_ARRANGEMENT)
-        dialog.set_current_opening_trigger(str(self.settings_controller.value_for_display(
-            'opening_trigger', settings.OPENING_TRIGGER)))
-
-        # 设置当前调试模式
-        from config.settings import DEBUG_MODE
-        dialog.set_current_debug_mode(DEBUG_MODE)
-
-        dialog.set_current_show_current_screenshot(self._preview_requested)
-        dialog.set_current_layout_reference_limit(int(settings.LAYOUT_REFERENCE_LIMIT))
-        dialog.set_current_manual_inference(settings.PACKED_INFERENCE)
-        dialog.set_current_full_diagnostics(bool(self.settings_controller.value_for_display(
-            'full_diagnostics', settings.FULL_DIAGNOSTICS)))
-        dialog.set_current_diagnostic_disk(float(settings.DIAGNOSTIC_DISK_GIB))
-        dialog.set_diagnostic_status(self._diagnostic_status)
-        dialog.set_current_show_layout_status(settings.SHOW_LAYOUT_STATUS)
-
-        # 设置当前显示耗时
-        from config.settings import SHOW_TIMING
-        dialog.set_current_show_timing(SHOW_TIMING)
-
-        # 设置当前模型选择
-        from config.settings import YOLO_MODEL_NAME
-        dialog.set_current_model(YOLO_MODEL_NAME)
-
-        # 设置当前置信度阈值
-        from config.settings import YOLO_CONFIDENCE_THRESHOLD
-        dialog.set_current_confidence(YOLO_CONFIDENCE_THRESHOLD)
+        self.settings_coordinator.refresh_open_settings()
 
     def on_layout_editor_clicked(self, settings_dialog: SettingsDialog, layout_name: str | None = None) -> None:
         """非模态打开布局编辑器，期间临时隐藏设置窗口，关闭后恢复。
@@ -445,54 +280,7 @@ class CardUI(QMainWindow):
             settings_dialog: 当前设置窗口。
             layout_name: 点击编辑的手动布局；None为新建。
         """
-        if self._is_alive(self._active_layout_editor):
-            assert self._active_layout_editor is not None
-            self._active_layout_editor.show()
-            self._active_layout_editor.raise_()
-            self._active_layout_editor.activateWindow()
-            return
-        editor = LayoutEditorDialog(
-            None, initial_layout_name=layout_name,
-            on_restore_topmost=lambda: self._reapply_topmost_if_enabled(settings_dialog),
-            stay_on_top=False,
-        )
-        self._active_layout_editor = editor
-        if self._is_alive(settings_dialog):
-            settings_dialog.hide()
-        editor.finished.connect(
-            lambda result, dlg=editor, parent_dlg=settings_dialog: self._on_layout_editor_finished(
-                dlg, parent_dlg, result,
-            )
-        )
-        editor.show()
-        editor.raise_()
-        editor.activateWindow()
-
-    def _on_layout_editor_finished(
-        self, editor: LayoutEditorDialog, settings_dialog: SettingsDialog, result: int,
-    ) -> None:
-        """布局编辑器关闭后同步列表、提交活动配置并恢复设置窗口显示。
-
-        Args:
-            editor: 已结束的布局编辑器。
-            settings_dialog: 打开编辑器时的设置窗口。
-            result: 对话框结果码。
-        """
-        if self._active_layout_editor is editor:
-            self._active_layout_editor = None
-        saved_name = editor.saved_layout_name if result == editor.DialogCode.Accepted else None
-        apply_saved = bool(saved_name) and (editor.saved_set_current or saved_name == self.layout_name)
-        if self._is_alive(editor):
-            editor.deleteLater()
-        if saved_name and self._is_alive(settings_dialog):
-            settings_dialog.refresh_layout_list(selected_name=saved_name if apply_saved else self.layout_name)
-        # 名字相同不代表配置相同，仍须提交完整新坐标并等待后端确认。
-        if saved_name and apply_saved and not self._closing:
-            self.on_layout_changed(saved_name)
-        if not self._closing and self._settings_dialog is settings_dialog and self._is_alive(settings_dialog):
-            settings_dialog.show()
-            settings_dialog.raise_()
-            settings_dialog.activateWindow()
+        self.settings_coordinator.open_layout_editor(settings_dialog, layout_name)
 
     def on_auto_layout_clicked(self, dialog: SettingsDialog, layout_name: str | None = None) -> None:
         """非模态创建或编辑自动布局，期间临时隐藏设置窗口，后端确认后保存。
@@ -501,65 +289,7 @@ class CardUI(QMainWindow):
             dialog: 当前设置窗口。
             layout_name: 已有自动布局名称，None为新建。
         """
-        if self._is_alive(self._active_auto_layout_dialog):
-            assert self._active_auto_layout_dialog is not None
-            self._active_auto_layout_dialog.show()
-            self._active_auto_layout_dialog.raise_()
-            self._active_auto_layout_dialog.activateWindow()
-            return
-        try:
-            titles = [title for title in list_visible_window_titles()
-                      if not title.startswith("Han记牌器") and title != dialog.windowTitle()]
-            if not titles and layout_name is None:
-                QMessageBox.information(dialog, "自动布局", "请先打开游戏窗口，再选择自动布局。")
-                return
-            editor = AutoLayoutDialog(titles, None, initial_layout_name=layout_name)
-            self._active_auto_layout_dialog = editor
-            if self._is_alive(dialog):
-                dialog.hide()
-            editor.finished.connect(
-                lambda result, dlg=editor, parent_dlg=dialog: self._on_auto_layout_finished(
-                    dlg, parent_dlg, result,
-                )
-            )
-            editor.show()
-            editor.raise_()
-            editor.activateWindow()
-        except Exception as exc:
-            self._on_settings_error(f"无法创建自动布局: {exc}")
-
-    def _on_auto_layout_finished(
-        self, editor: AutoLayoutDialog, settings_dialog: SettingsDialog, result: int,
-    ) -> None:
-        """自动布局对话框关闭后恢复设置窗口并提交有效切换。
-
-        Args:
-            editor: 已结束的自动布局对话框。
-            settings_dialog: 打开编辑器时的设置窗口。
-            result: 对话框结果码。
-        """
-        if self._active_auto_layout_dialog is editor:
-            self._active_auto_layout_dialog = None
-        accepted = result == editor.DialogCode.Accepted
-        name = editor.layout_name if accepted else ""
-        title = editor.window_title if accepted else ""
-        if self._is_alive(editor):
-            editor.deleteLater()
-        if not self._closing and self._settings_dialog is settings_dialog and self._is_alive(settings_dialog):
-            settings_dialog.show()
-            settings_dialog.raise_()
-            settings_dialog.activateWindow()
-        if not accepted or self._closing:
-            return
-        try:
-            config = settings.validate_layout({"window_title": title, "mode": "auto", "layout": {}})
-            self.settings_controller.apply(
-                save=lambda: settings.save_window_layout(name, title, {}, mode="auto"),
-                request=lambda: self.worker.switch_layout(name, config),
-                after=lambda: self._apply_layout_selection(name),
-            )
-        except Exception as exc:
-            self._on_settings_error(f"无法创建自动布局: {exc}")
+        self.settings_coordinator.open_auto_layout(dialog, layout_name)
 
     @Slot(str)
     def on_layout_status_changed(self, message: str) -> None:
@@ -721,85 +451,11 @@ class CardUI(QMainWindow):
         else:
             self._set_window_caption("Han记牌器")
 
-        # 更新出牌文本（仅在内容变化时更新）
-        played_signature = tuple(
-            (key, tuple(tuple(x) if isinstance(x, list) else x for x in zone_cards.get(key, [])))
-            for zone in settings.PLAYED_ZONES
-            for key in [zone["key"]]
-        )
-        if played_signature != self._last_played_signature:
-            for zone in settings.PLAYED_ZONES:
-                key = zone["key"]
-                label = zone["label"]
-                lbl = self.played_cards_labels.get(key)
-                if lbl:
-                    history = trans_yolo_names_to_string(zone_cards.get(key, []))
-                    lbl.setText(f"{PLAYED_ZONE_TITLES.get(key, label[:1])}  {history}")
-                    lbl.setToolTip(f"{label}：{history.strip()}")
-            self._last_played_signature = played_signature
-
-        for card in self.card_order:
-            v = remain_cards.get(card, 0)
-            prev_v = self._last_count_values.get(card)
-
-            # 1) 更新数量文字和 count 属性（仅在数量变化时）
-            if prev_v != v:
-                self.count_labels[card].setText(str(v)) # .setText(...)：修改标签内容
-                self.count_labels[card].setProperty("count", str(v))
-
-            # 2) 设置 depleted 属性：仅在状态变化时
-            depleted = (v <= 0)
-            prev_depleted = self._last_depleted_values.get(card)
-            if prev_depleted != depleted:
-                self.name_labels[card].setProperty("depleted", depleted)
-                self.count_labels[card].setProperty("depleted", depleted)
-
-            # 更新缓存
-            self._last_count_values[card] = v
-            self._last_depleted_values[card] = depleted
-
-            # 3) 仅在属性变动时重刷样式，避免无效 unpolish/polish
-            if prev_v != v or prev_depleted != depleted:
-                self.name_labels[card].style().unpolish(self.name_labels[card])
-                self.name_labels[card].style().polish(self.name_labels[card])
-
-                self.count_labels[card].style().unpolish(self.count_labels[card])
-                self.count_labels[card].style().polish(self.count_labels[card])
+        self.board.update_state(remain_cards, zone_cards)
 
     def _reset_ui_to_total(self) -> None:
-        """
-        把 UI 的显示重置为 TOTAL_CARDS：
-        - 数量恢复成总数
-        - depleted 属性恢复 False
-        - 强制刷新 QSS
-        """
-        for card in self.card_order:
-            v = TOTAL_CARDS.get(card, 0)
-            self.count_labels[card].setText(str(v))
-
-            self.name_labels[card].setProperty("depleted", False)
-            self.count_labels[card].setProperty("depleted", False)
-
-            # 设置 count 属性，用于QSS样式控制（当数量等于4时显示红色）
-            self.count_labels[card].setProperty("count", str(v))
-
-            # 强制刷新样式（让 QSS 立即响应 depleted 变化）
-            self.name_labels[card].style().unpolish(self.name_labels[card])
-            self.name_labels[card].style().polish(self.name_labels[card])
-
-            self.count_labels[card].style().unpolish(self.count_labels[card])
-            self.count_labels[card].style().polish(self.count_labels[card])
-
-            # 重置缓存，确保下一帧增量更新一致
-            self._last_count_values[card] = v
-            self._last_depleted_values[card] = False
-
-        self._last_played_signature = None
-        for zone in settings.PLAYED_ZONES:
-            label = self.played_cards_labels.get(zone["key"])
-            if label is not None:
-                label.setText(f"{PLAYED_ZONE_TITLES.get(zone['key'], zone['label'][:1])}  ")
-                label.setToolTip("")
+        """把 UI 余牌显示恢复为整副初始值并清空出牌历史。"""
+        self.board.reset_to_total()
 
     def on_reset_clicked(self) -> None:
         """等待重置回执后清空显示；服务故障时改为重启。"""
@@ -817,9 +473,8 @@ class CardUI(QMainWindow):
         Args:
             index: 间隔选项索引。
         """
-        if 0 <= index < len(INTERVAL_TEXT_OPTIONS):
-            value = float(INTERVAL_TEXT_OPTIONS[index].replace("秒", ""))
-            self._apply_setting("detect_interval_sec", value, after=self._apply_interval)
+        if 0 <= index < len(INTERVAL_VALUES):
+            self._apply_setting("detect_interval_sec", INTERVAL_VALUES[index], after=self._apply_interval)
 
     def on_layout_changed(self, layout_name: str) -> None:
         """提交选中的命名布局，成功后确认选择并清空牌局。
@@ -994,25 +649,8 @@ class CardUI(QMainWindow):
     def _apply_panel_arrangement(self) -> None:
         """切换两区排列和单边分隔线方向，并按内容重新收拢尺寸。"""
         self._panel_arrangement = settings.PANEL_ARRANGEMENT
-        horizontal = self._panel_arrangement == 'horizontal'
-        self.played_panel.setProperty('arrangement', self._panel_arrangement)
-        self.played_panel.style().unpolish(self.played_panel)
-        self.played_panel.style().polish(self.played_panel)
-        self.played_panel.update()
-        self.content_layout.setDirection(
-            QBoxLayout.Direction.LeftToRight if horizontal else QBoxLayout.Direction.TopToBottom,
-        )
-        # 两块使用相同最小宽度及伸缩系数，窗口拉宽时也始终各占一半。
-        paired = horizontal and self._show_played_cards
-        panel_minimum = max(HORIZONTAL_PANEL_MIN_WIDTH, self.grid.minimumSize().width() + 10) if paired else 0
-        self.card_panel.setMinimumWidth(panel_minimum)
-        self.played_panel.setMinimumWidth(panel_minimum)
-        self.content_layout.setStretch(0, 1 if horizontal else 0)
-        self.content_layout.setStretch(1, 1 if horizontal else 0)
-        self.card_panel_layout.setContentsMargins(5, 1 if horizontal else 4, 5, 1 if horizontal else 4)
-        self.second_row_layout.setContentsMargins(4, 1 if horizontal else 4, 4, 1 if horizontal else 4)
-        self.second_row_layout.setSpacing(0 if horizontal else 3)
-        self.grid.setVerticalSpacing(2 if horizontal else 4)
+        horizontal = self._panel_arrangement == "horizontal"
+        self.board.apply_arrangement(self._panel_arrangement, self._show_played_cards)
         self.root_layout.setContentsMargins(0, 0, 0, 1 if horizontal else 4)
         self._fit_main_window(reset_width=True)
 
@@ -1392,11 +1030,7 @@ class CardUI(QMainWindow):
 
     def _update_played_cards_visibility(self) -> None:
         """保留出牌标签的布局归属，仅切换可见性。"""
-        for label in self.played_cards_labels.values():
-            if self.second_row_layout.indexOf(label) < 0:
-                self.second_row_layout.addWidget(label)
-            label.setVisible(self._show_played_cards)
-        self.played_panel.setVisible(self._show_played_cards)
+        self.board.update_played_visibility(self._show_played_cards)
         self._apply_panel_arrangement()
 
     def _fit_main_window(self, shrink: bool = True, *, reset_width: bool = False) -> None:
@@ -1451,18 +1085,11 @@ class CardUI(QMainWindow):
         Args:
             event: Qt 关闭事件。
         """
-        if self._is_alive(self._active_layout_editor):
-            assert self._active_layout_editor is not None
-            if not self._active_layout_editor.close():
-                event.ignore()
-                return
-        if self._is_alive(self._active_auto_layout_dialog):
-            assert self._active_auto_layout_dialog is not None
-            self._active_auto_layout_dialog.close()
+        if not self.settings_coordinator.close_dialogs_for_exit():
+            event.ignore()
+            return
         self._closing = True
-        if self._is_alive(self._settings_dialog):
-            assert self._settings_dialog is not None
-            self._settings_dialog.close()
+        self.settings_coordinator.close_settings_window()
         if self._screenshot_preview is not None:
             self._screenshot_preview.hide()
         self.timer.stop()

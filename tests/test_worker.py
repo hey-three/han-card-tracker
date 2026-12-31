@@ -239,6 +239,23 @@ class WorkerTests(unittest.TestCase):
         failure.assert_called_once()
         self.assertEqual(coordinator.value_for_display("yolo_model_name", "11n960"), "11n960")
 
+    def test_reader_thread_wakes_worker_immediately_without_waiting_for_timer(self) -> None:
+        """收件线程在结果入队后通过 Qt 信号即时投递，不依赖低频轮询定时器。"""
+        import time
+        from PySide6.QtCore import QCoreApplication
+
+        self.worker._poll_timer.stop()
+        self.worker._start_reader(self.worker._result_queue)
+        self.assertTrue(self.worker.request_detect())
+        command = self.worker._cmd_queue.get_nowait()
+        self.worker._result_queue.put(Response("ok", command.request_id, command.generation, {"A": 3}, {}, 12.5))
+        deadline = time.monotonic() + 0.5
+        while not self.results.called and time.monotonic() < deadline:
+            QCoreApplication.processEvents()
+            time.sleep(0.002)
+        self.results.assert_called_once_with({"A": 3}, {}, 12.5)
+        self.finished.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

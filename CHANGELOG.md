@@ -5,6 +5,8 @@
 ### 推理流水线与拼图优化
 - **双线程单槽最新帧覆写流水线**：推理子进程新增 [core/vision/frame_buffer.py](core/vision/frame_buffer.py)（`AsyncFrameBuffer`），由后台线程 `HanCapturePacker` 独立完成窗口截图与拼图并写入容量为 1 的最新帧槽（旧未消费帧直接覆写丢弃，不积压延迟），推理主线程直接取最新预准备帧执行 YOLO 推理与记牌，使抓帧/拼图与模型推理并行重叠；空闲超时后自动休眠并在下次请求自动唤醒。
 - **UI 自适应检测节拍**：单轮耗时达到设定检测间隔时，主窗口在完成回调立即派发下一帧并重置节拍，避免因耗时略超检测间隔而空等下一个整拍。
+- **坐标还原零图像拷贝**：重构 `YoloInferencer.restore_result` 为零图像拷贝的轻量 `RestoredResult`（[core/types.py](core/types.py)），消除每帧将整张高清原图转换为 BGR ndarray 的冗余拷贝，大幅压缩 `坐标恢复/去重` 阶段耗时。
+- **主进程结果事件即时推送**：`InferenceWorker` 新增轻量阻塞收件线程 `HanResultReceiver`，子进程结果到达后立即通过 Qt 队列信号唤醒主线程消费（辅以低频看门狗定时器检查异常退出），消除原固定 20ms 轮询等待延迟。
 - **精简分阶段手动拼图（1→4 / 2→4）与 4 区尺度自适应**：仅手牌模式开局仅拼本家手牌 **1 区**，仅底牌模式开局拼底牌+手牌 **2 区**；进入记牌阶段后两种模式均不再拼接底牌，统一只拼本家手牌 + 三家出牌 **4 区**以放大有效分辨率，同时支持 4 区不含底牌时基于参照牌高度在线自适应缩放。
 
 ### 记牌规则与开局体验
@@ -17,8 +19,10 @@
 - **手动框选默认前置与高效新建**：将“手动框选”调至“自动布局”之前并设为默认方式；新建手动布局选择目标窗口后自动截取首张画面并预填默认五区参考框；编辑器参考图切换栏新增“删除此图”按钮。
 - **Windows 安装引导程序与默认发布配置**：新增 Inno Setup 6 简体中文安装向导打包（`Setup.exe`，支持自定义安装路径与桌面快捷方式，自动校验 UTF-8 BOM 防中文乱码）；默认发布配置调整为默认开启置顶、左右排列、置信度 `0.55`、拼图检测开启、默认布局名“请新建布局”。
 
-### 代码结构
-- 按职责将原平铺在 `core/` 下的核心模块重构为无环子包：`core/types.py` 及 `core/{games,layout,packing,vision,diagnostics}`，提升高内聚与低耦合度。
+### 代码结构与模块解耦
+- 按职责将原平铺在 `core/` 下的核心模块重构为无环子包：`core/types.py` 及 `core/{games,layout,packing,vision,diagnostics}`，并将 `GameController` 中的预览编码与诊断桥接抽离至 `core/layout/preview_regions.py` 与 `core/diagnostics/controller_bridge.py`。
+- 统一设置选项单一真源至 `config/options.py`，并将路径/模型扫描与参数/布局校验从 `config/settings.py` 拆分为 `config/paths.py` 与 `config/validation.py`（对外保留完整兼容导出）。
+- 拆分 UI 高耦合模块：从 `CardUI` 抽离 `ui/card_board.py` 与 `ui/settings_coordinator.py`；从 `SettingsDialog` 抽离 `ui/layout_combo.py` 并统一所有设置通知为 Qt Signal；从 `LayoutEditorDialog` 抽离 `ui/rect_canvas.py` 与 `ui/capture_hide.py`。
 
 ## v0.5.2 — 2026-12-28
 
