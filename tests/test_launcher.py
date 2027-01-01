@@ -238,5 +238,273 @@ class LauncherTests(unittest.TestCase):
             self.assertEqual(self.window.layout_name, "JJ斗地主")
 
 
+    def test_layout_cards_sort_manual_before_auto_preserving_order_within_group(self) -> None:
+        """布局卡片列表始终将全部手动框选排在自动布局上方，同类型内部保持原有顺序。"""
+        from ui.widgets.fluent_controls import LayoutPresetCard
+
+        sample_regions = {k: list(v) for k, v in DEFAULT_MANUAL_LAYOUT_TEMPLATE.items()}
+        mixed_layouts = {
+            "自动1": {"mode": "auto", "window_title": "Game A1", "layout": {}},
+            "手动1": {"mode": "manual", "window_title": "Game M1", "layout": sample_regions},
+            "自动2": {"mode": "auto", "window_title": "Game A2", "layout": {}},
+            "手动2": {"mode": "manual", "window_title": "Game M2", "layout": sample_regions},
+        }
+        self.store.commit_runtime_config(
+            replace(self.store.current, window_layouts=deepcopy(mixed_layouts), current_layout="自动1")
+        )
+        self.window.layout_name = "自动1"
+        self.launcher.refresh_layout_list()
+
+        card_names = [
+            self.launcher.layout_cards_layout.itemAt(idx).widget().layout_name
+            for idx in range(self.launcher.layout_cards_layout.count())
+            if isinstance(self.launcher.layout_cards_layout.itemAt(idx).widget(), LayoutPresetCard)
+        ]
+        self.assertEqual(card_names, ["手动1", "手动2", "自动1", "自动2"])
+
+
+    def test_yolo_preview_waits_for_start_tracking_and_follows_always_on_top(self) -> None:
+        """未开始记牌时开启 YOLO 实时预览不弹窗，点击开始记牌后再出现并跟随窗口置顶偏好。"""
+        from PySide6.QtCore import Qt
+
+        # 1) 开启窗口置顶 + 开启 YOLO 实时预览，开始记牌前不弹窗
+        self.store.update_setting("always_on_top", True)
+        self.launcher.switch_preview.setChecked(True)
+        self.assertTrue(self.store.current.show_current_screenshot)
+        self.assertIsNone(self.window._screenshot_preview)
+        # 即使收到迟到截图帧，未开始记牌前也不弹窗
+        self.window.on_screenshot_ready(b"frame", {})
+        self.assertIsNone(self.window._screenshot_preview)
+
+        # 点击开始记牌后才显示预览窗，且跟随 always_on_top=True 置顶
+        self.launcher.btn_start_tracking.click()
+        preview = self.window._screenshot_preview
+        self.assertIsNotNone(preview)
+        assert preview is not None
+        self.assertTrue(preview.isVisible())
+        self.assertTrue(bool(preview.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
+
+        # 2) 验证 always_on_top=False 时，开始记牌后出现的预览窗不置顶
+        with patch.object(InferenceWorker, "start"):
+            win2 = CardUI(auto_start_detect=False, config_store=self.store)
+        launcher2 = LauncherWindow(win2, config_store=self.store)
+        win2.attach_launcher(launcher2)
+        self.addCleanup(win2.close)
+        self.store.update_setting("always_on_top", False)
+        launcher2.switch_preview.setChecked(True)
+        self.assertIsNone(win2._screenshot_preview)
+        launcher2.btn_start_tracking.click()
+        preview2 = win2._screenshot_preview
+        self.assertIsNotNone(preview2)
+        assert preview2 is not None
+        self.assertTrue(preview2.isVisible())
+        self.assertFalse(bool(preview2.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
+
+    def test_embedded_layout_workspace_handles_manual_auto_and_dirty_guard(self) -> None:
+        """新建/编辑手动与自动布局均在配置中心页内完成：自动页名称在窗口上方，且支持保存与未保存拦截。"""
+        from PIL import Image
+
+        # 仅首页显示页头「+ 新建布局」主按钮
+        self.launcher.show()
+        self.assertFalse(self.launcher.btn_new_layout.isHidden())
+        self.launcher._nav_buttons[1].click()
+        self.assertTrue(self.launcher.btn_new_layout.isHidden())
+        self.launcher._nav_buttons[0].click()
+        self.assertFalse(self.launcher.btn_new_layout.isHidden())
+
+        ws = self.launcher.layout_workspace
+        with patch.object(ws, "_window_titles_provider", return_value=["欢乐斗地主", "JJ斗地主"]):
+            # 点击「+ 新建布局」直接切入页内工作台（不弹窗），默认手动框选
+            self.launcher.btn_new_layout.click()
+            self.assertTrue(self.launcher.is_editing_layout)
+            self.assertEqual(ws.current_mode, "manual")
+            self.assertFalse(ws.seg_editor_mode.isHidden())
+            self.assertTrue(ws.mode_badge.isHidden())
+
+            # 切换到「自动布局」并验证「布局名称」在「目标游戏窗口」上方
+            ws.seg_editor_mode.button(1).click()
+            self.assertEqual(ws.current_mode, "auto")
+            self.app.processEvents()
+            name_top = ws.edit_auto_name.mapTo(ws, ws.edit_auto_name.rect().topLeft()).y()
+            win_top = ws.combo_auto_window.mapTo(ws, ws.combo_auto_window.rect().topLeft()).y()
+            self.assertLess(name_top, win_top)
+
+            # 填写并提交自动布局：返回首页并通过后端回执后落盘
+            ws.edit_auto_name.setText("页内新自动布局")
+            ws.edit_auto_name.setModified(True)
+            ws.combo_auto_window.setCurrentText("欢乐斗地主")
+            self.window.worker.state = "ready"
+            with patch.object(self.window.worker, "switch_layout", return_value=201) as switch:
+                ws.btn_save.click()
+                self.assertFalse(self.launcher.is_editing_layout)
+                switch.assert_called_once_with(
+                    "页内新自动布局",
+                    {"window_title": "欢乐斗地主", "layout": {}, "mode": "auto"},
+                )
+                self.window.worker.command_completed.emit(201, "switch_layout", True, "")
+            self.assertIn("页内新自动布局", self.store.current.window_layouts)
+            self.assertEqual(self.window.layout_name, "页内新自动布局")
+
+            # 页内编辑已有手动布局：固定模式徽章、未保存拦截、截图并保存成功
+            self.launcher._on_layout_card_edit("JJ斗地主")
+            self.assertTrue(self.launcher.is_editing_layout)
+            self.assertEqual(ws.current_mode, "manual")
+            self.assertTrue(ws.seg_editor_mode.isHidden())
+            self.assertFalse(ws.mode_badge.isHidden())
+            ws.edit_manual_name.setText("JJ斗地主改名")
+            ws.edit_manual_name.textEdited.emit("JJ斗地主改名")
+            self.assertTrue(ws.is_dirty)
+
+            # 用户拒绝放弃未保存修改时，返回与关闭窗口均被拦截
+            with patch("ui.widgets.layout_workspace.QMessageBox.question", return_value=QMessageBox.StandardButton.No):
+                ws.btn_back.click()
+                self.assertTrue(self.launcher.is_editing_layout)
+                self.assertFalse(self.launcher.confirm_close_active_editor())
+
+            # 模拟截图后预置五区：二次确认点「否」应留在编辑页，点「是」才保存成功
+            with patch(
+                "ui.widgets.layout_workspace.capture_window_by_title",
+                return_value=Image.new("RGB", (960, 540), "green"),
+            ), patch.object(self.window.worker, "switch_layout", return_value=202):
+                ws.combo_manual_window.setCurrentText("MuMu安卓设备")
+                ws._capture_window()
+                with patch(
+                    "ui.widgets.layout_workspace.QMessageBox.question",
+                    return_value=QMessageBox.StandardButton.No,
+                ) as ask_cancel:
+                    ws.btn_save.click()
+                    ask_cancel.assert_called_once()
+                    self.assertIn("确认", ask_cancel.call_args.args[1])
+                self.assertTrue(self.launcher.is_editing_layout)
+                self.assertNotIn("JJ斗地主改名", self.store.current.window_layouts)
+
+                with patch(
+                    "ui.widgets.layout_workspace.QMessageBox.question",
+                    return_value=QMessageBox.StandardButton.Yes,
+                ) as ask_ok:
+                    ws.btn_save.click()
+                    ask_ok.assert_called_once()
+                self.assertFalse(self.launcher.is_editing_layout)
+                self.window.worker.command_completed.emit(202, "switch_layout", True, "")
+            self.assertIn("JJ斗地主改名", self.store.current.window_layouts)
+            self.assertEqual(self.window.layout_name, "JJ斗地主改名")
+
+    def test_manual_workspace_recapture_after_switching_window_and_foolproof_save_hints(self) -> None:
+        """新建手动布局切换目标窗口后可正常反复截取画面；未截图或牌区未选齐时点击保存会给出明确引导。"""
+        from PIL import Image
+
+        ws = self.launcher.layout_workspace
+        with patch.object(ws, "_window_titles_provider", return_value=["窗口甲", "窗口乙"]):
+            self.launcher.btn_new_layout.click()
+            self.assertTrue(ws.btn_save.isEnabled())
+
+            # 1) 尚未截图时点击保存：弹出明确提示「请先截取画面」
+            with patch("ui.widgets.layout_workspace.QMessageBox.information") as info:
+                ws.btn_save.click()
+                info.assert_called_once()
+                self.assertIn("截取画面", info.call_args.args[2])
+            self.assertTrue(self.launcher.is_editing_layout)
+
+            # 2) 先截取窗口甲，再切换到窗口乙并再次点击截取画面（回归 _anchor 属性修复）
+            img_a = Image.new("RGB", (800, 450), "blue")
+            img_b = Image.new("RGB", (1024, 576), "green")
+            with patch(
+                "ui.widgets.layout_workspace.capture_window_by_title",
+                side_effect=[img_a, img_b],
+            ) as capture_mock:
+                ws.combo_manual_window.setCurrentText("窗口甲")
+                ws.btn_capture.click()
+                self.assertEqual(ws._captured_window_title, "窗口甲")
+                self.assertEqual(ws.canvas.image_size, (800, 450))
+
+                # 切换到窗口乙但尚未重新截图时点击保存：提示重新截取
+                ws.combo_manual_window.setCurrentText("窗口乙")
+                with patch("ui.widgets.layout_workspace.QMessageBox.information") as info:
+                    ws.btn_save.click()
+                    info.assert_called_once()
+                    self.assertIn("重新截取", info.call_args.args[2])
+
+                # 点击截取画面：应正常截取窗口乙并刷新画布
+                ws.btn_capture.click()
+                self.assertEqual(capture_mock.call_count, 2)
+                self.assertEqual(ws._captured_window_title, "窗口乙")
+                self.assertEqual(ws.canvas.image_size, (1024, 576))
+
+            # 3) 清除一个牌区后点击保存：提示缺少的具体牌区并自动定位到该牌区
+            ws._on_region_selected(4)  # landlord_cards
+            ws._clear_current_region()
+            ws._on_region_selected(0)  # 先切到别的牌区，验证保存提示会自动跳回缺失牌区
+            with patch("ui.widgets.layout_workspace.QMessageBox.information") as info:
+                ws.btn_save.click()
+                info.assert_called_once()
+                self.assertIn("地主底牌", info.call_args.args[2])
+            self.assertEqual(ws._active_region_key, "landlord_cards")
+            self.assertTrue(ws._region_buttons["landlord_cards"].isChecked())
+            self.assertTrue(self.launcher.is_editing_layout)
+
+            # 4) 确认画布底部已删除快捷键文字提示，且放弃未保存修改后正常返回首页
+            from PySide6.QtWidgets import QLabel
+            ws_labels = [lbl.text() for lbl in ws.findChildren(QLabel)]
+            self.assertFalse(any("切换参考图" in text for text in ws_labels))
+            with patch("ui.widgets.layout_workspace.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes):
+                ws.btn_back.click()
+            self.assertFalse(self.launcher.is_editing_layout)
+
+    def test_floating_capture_bar_collects_fifo_references_and_returns_to_editor(self) -> None:
+        """边玩边采图隐藏大厅并弹出置顶悬浮条，支持无弹窗连续采图、满上限 FIFO 覆盖及完成返回。"""
+        from PIL import Image
+        from PySide6.QtCore import Qt
+
+        self.store.update_setting("layout_reference_limit", 5)
+        self.launcher.show()
+        ws = self.launcher.layout_workspace
+
+        with patch.object(ws, "_window_titles_provider", return_value=["欢乐斗地主"]):
+            self.launcher.btn_new_layout.click()
+            ws.combo_manual_window.setCurrentText("欢乐斗地主")
+            ws.btn_floating_capture.click()
+
+            self.assertTrue(ws.is_floating_capturing)
+            self.assertTrue(self.launcher.isHidden())
+            bar = ws._floating_bar
+            self.assertIsNotNone(bar)
+            assert bar is not None
+            self.assertTrue(bar.isVisible())
+            self.assertTrue(bool(bar.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
+
+            # 模拟连续采 6 张（上限 5 张）+ 1 次窗口不可见失败，验证 FIFO 覆盖与零弹窗提示
+            imgs = [Image.new("RGB", (640 + i * 10, 360), "green") for i in range(6)]
+            with patch("ui.controllers.capture_hide.AppWindowCaptureHider.wait_for_desktop_to_settle"), patch(
+                "ui.widgets.layout_workspace.capture_window_by_title",
+                side_effect=[*imgs, None],
+            ), patch("ui.widgets.layout_workspace.QMessageBox.warning") as warn:
+                for _ in range(5):
+                    bar.btn_snap.click()
+                self.assertEqual(len(ws._reference_images), 5)
+                self.assertIn("已截", bar.btn_snap.text())
+
+                # 第 6 张触发 FIFO 覆盖最早一张（640 宽被淘汰，保留 650..690）
+                bar.btn_snap.click()
+                self.assertEqual(len(ws._reference_images), 5)
+                self.assertEqual([im.width for im in ws._reference_images], [650, 660, 670, 680, 690])
+                self.assertIn("已覆盖旧图", bar.btn_snap.text())
+
+                # 第 7 次窗口不可见：仅在悬浮条内红字提示，不弹阻塞弹窗
+                bar.btn_snap.click()
+                warn.assert_not_called()
+                self.assertIn("未找到窗口", bar.btn_snap.text())
+
+            # 点击「完成返回」：悬浮条关闭，配置中心回到手动框选页且 5 张图均已载入画布
+            bar.btn_done.click()
+            self.assertFalse(ws.is_floating_capturing)
+            self.assertTrue(self.launcher.isVisible())
+            self.assertTrue(self.launcher.is_editing_layout)
+            self.assertEqual(ws.lbl_reference_counter.text(), "参考图 5 / 5")
+            self.assertEqual(ws.canvas.image_size, (690, 360))
+
+            with patch("ui.widgets.layout_workspace.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes):
+                ws.btn_back.click()
+
+
 if __name__ == "__main__":
     unittest.main()

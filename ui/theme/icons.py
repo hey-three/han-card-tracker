@@ -14,6 +14,7 @@ _ICON_CACHE: dict[tuple[str, int], QIcon] = {}
 _SUPPORTED_ICONS = frozenset((
     'settings', 'pause', 'play', 'reset', 'edit', 'delete',
     'home', 'sliders', 'tune', 'heart', 'info', 'plus', 'copy', 'window', 'check', 'sparkle',
+    'back', 'camera',
 ))
 
 
@@ -172,6 +173,17 @@ def line_icon(name: str, color: QColor) -> QIcon:
             path.quadTo(12, 12, 12, 20.5)
             path.quadTo(12, 12, 3.5, 12)
             path.quadTo(12, 12, 12, 3.5)
+        elif name == 'back':
+            path.moveTo(14.5, 6)
+            path.lineTo(8.5, 12)
+            path.lineTo(14.5, 18)
+        elif name == 'camera':
+            painter.drawRoundedRect(QRectF(3.5, 7, 17, 12), 2.5, 2.5)
+            path.moveTo(8, 7)
+            path.lineTo(9.5, 4.5)
+            path.lineTo(14.5, 4.5)
+            path.lineTo(16, 7)
+            painter.drawEllipse(QRectF(9, 10, 6, 6))
         painter.drawPath(path)
         painter.end()
         icon.addPixmap(pixmap, mode)

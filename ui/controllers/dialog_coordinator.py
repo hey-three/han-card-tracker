@@ -206,19 +206,7 @@ class DialogCoordinator:
             host_window.activateWindow()
         if not accepted or owner._closing:
             return
-        try:
-            store = owner.config_store
-            config = store.validate_layout({"window_title": title, "mode": "auto", "layout": {}})
-            applied = owner.settings_controller.apply(
-                save=lambda: store.save_window_layout(name, title, {}, mode="auto"),
-                request=lambda: owner.worker.switch_layout(name, config),
-                after=lambda: owner._apply_layout_selection(name),
-                setting=("current_layout", name),
-            )
-            if applied and owner.worker.state in ("starting", "ready"):
-                owner._refresh_open_settings()
-        except Exception as exc:
-            owner._on_settings_error(f"无法创建自动布局: {exc}")
+        owner.submit_auto_layout(name, title)
 
     def close_dialogs_for_exit(self) -> bool:
         """主窗口关闭前协调关闭编辑器；用户取消未保存草稿关闭时返回 False。

@@ -425,4 +425,65 @@ def build_launcher_stylesheet(tokens: ThemeTokens) -> str:
         border: 1px solid {t.border};
         border-radius: 10px;
     }}
+    QFrame#EditorHeader {{
+        background-color: {t.card_bg};
+        border-bottom: 1px solid {t.border};
+    }}
+    QLineEdit#FluentLineEdit {{
+        background-color: {t.card_bg};
+        color: {t.text_primary};
+        border: 1px solid {t.border_strong};
+        border-radius: 8px;
+        padding: 5px 10px;
+        min-height: 22px;
+        font-size: 13px;
+    }}
+    QLineEdit#FluentLineEdit:hover {{
+        border-color: {t.accent};
+    }}
+    QLineEdit#FluentLineEdit:focus {{
+        border: 1.5px solid {t.accent};
+    }}
+    QScrollArea#CanvasScroll {{
+        background-color: {t.subtle_bg};
+        border: 1px solid {t.border};
+        border-radius: 10px;
+    }}
+    QPushButton#RegionItemButton {{
+        text-align: left;
+        padding: 8px 10px;
+        border: 1px solid {t.border};
+        border-radius: 8px;
+        background-color: {t.subtle_bg};
+        color: {t.text_primary};
+        font-size: 13px;
+        font-weight: 500;
+    }}
+    QPushButton#RegionItemButton:hover {{
+        background-color: {t.card_hover_bg};
+        border-color: {t.border_strong};
+    }}
+    QPushButton#RegionItemButton:checked {{
+        background-color: {t.accent_soft_bg};
+        border: 1.5px solid {t.accent};
+        color: {t.accent_soft_text};
+        font-weight: 600;
+    }}
+    QPushButton#DangerGhostButton {{
+        background-color: transparent;
+        color: {t.danger_text};
+        border: 1px solid {t.border_strong};
+        border-radius: 7px;
+        padding: 4px 10px;
+        font-size: 12px;
+        font-weight: 500;
+    }}
+    QPushButton#DangerGhostButton:hover {{
+        background-color: {t.danger_bg};
+        border-color: {t.danger_dot};
+    }}
+    QPushButton#DangerGhostButton:disabled {{
+        color: {t.text_muted};
+        border-color: {t.border};
+    }}
     """

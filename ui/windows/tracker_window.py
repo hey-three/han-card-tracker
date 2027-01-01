@@ -310,6 +310,33 @@ class CardUI(QMainWindow):
         """
         self.dialog_coordinator.open_auto_layout(host_window, layout_name)
 
+    def submit_auto_layout(self, name: str, title: str) -> bool:
+        """校验并提交新建或编辑的自动布局，待后端确认后原子保存。
+
+        Args:
+            name: 自动布局名称。
+            title: 目标游戏窗口标题。
+
+        Returns:
+            已保存或已入队提交时为 True，失败时为 False。
+        """
+        if self._closing:
+            return False
+        try:
+            config = self.config_store.validate_layout({"window_title": title, "mode": "auto", "layout": {}})
+            applied = self.settings_controller.apply(
+                save=lambda: self.config_store.save_window_layout(name, title, {}, mode="auto"),
+                request=lambda: self.worker.switch_layout(name, config),
+                after=lambda: self._apply_layout_selection(name),
+                setting=("current_layout", name),
+            )
+            if applied and self.worker.state in ("starting", "ready"):
+                self._refresh_open_settings()
+            return applied
+        except Exception as exc:
+            self._on_settings_error(f"无法创建自动布局: {exc}")
+            return False
+
     # ------------------------------------------------------------------
     # 标题栏状态与布局操作
     # ------------------------------------------------------------------
@@ -816,8 +843,8 @@ class CardUI(QMainWindow):
             )
 
     def _apply_screenshot_preview_visibility(self) -> None:
-        """根据已保存选项显示或关闭截图预览窗口。"""
-        if self._preview_requested and self.config.show_current_screenshot:
+        """仅在已开始记牌且预览开关启用时显示截图预览窗口，否则隐藏。"""
+        if self._tracking_started and self._preview_requested and self.config.show_current_screenshot:
             self._show_screenshot_preview()
         elif self._screenshot_preview is not None:
             self._screenshot_preview.hide()
@@ -852,7 +879,12 @@ class CardUI(QMainWindow):
             image_data: JPEG 编码的游戏窗口截图。
             regions: 原图牌区或 packed 前缀裁片边界。
         """
-        if self._closing or not self._preview_requested or not self.config.show_current_screenshot:
+        if (
+            self._closing
+            or not self._tracking_started
+            or not self._preview_requested
+            or not self.config.show_current_screenshot
+        ):
             return
         self._show_screenshot_preview()
         if self._screenshot_preview is not None:
@@ -1142,6 +1174,10 @@ class CardUI(QMainWindow):
         Args:
             event: Qt 关闭事件。
         """
+        if self._launcher is not None and is_widget_alive(self._launcher):
+            if not self._launcher.confirm_close_active_editor():
+                event.ignore()
+                return
         if not self.dialog_coordinator.close_dialogs_for_exit():
             event.ignore()
             return

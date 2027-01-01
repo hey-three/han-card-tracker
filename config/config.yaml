@@ -1,6 +1,6 @@
 always_on_top: true
 big_joker_shown: 🃏
-current_layout: 欢乐斗地主
+current_layout: JJ斗地主
 debug_mode: false
 detect_interval_sec: 0.25
 device_choice: cpu
@@ -43,42 +43,6 @@ window_layouts:
     window_title: MuMu安卓设备
     layout: {}
     mode: auto
-  自动布局 · MuMu模拟器:
-    window_title: MuMu模拟器
-    layout: {}
-    mode: auto
-  自动布局 · MuMu安卓设备:
-    window_title: MuMu安卓设备
-    layout: {}
-    mode: auto
-  JJ斗地主:
-    window_title: MuMu安卓设备
-    layout:
-      player_hand:
-      - 0.08138658628485305
-      - 0.7084367245657568
-      - 0.984174830444612
-      - 0.8486352357320099
-      player_played:
-      - 0.18462697814619441
-      - 0.5347394540942928
-      - 0.921627731725697
-      - 0.630272952853598
-      opponent_left:
-      - 0.24114544084400905
-      - 0.3411910669975186
-      - 0.5252449133383572
-      - 0.5248138957816377
-      opponent_right:
-      - 0.5252449133383572
-      - 0.3362282878411911
-      - 0.8025621703089676
-      - 0.5198511166253101
-      landlord_cards:
-      - 0.34815373021853807
-      - 0.05831265508684864
-      - 0.46571213262999245
-      - 0.13895781637717122
   欢喜斗地主:
     window_title: 欢喜斗地主
     layout:
@@ -135,6 +99,38 @@ window_layouts:
       - 0.02014388489208633
       - 0.7195972114639814
       - 0.16330935251798562
+  JJ斗地主:
+    window_title: MuMu安卓设备
+    layout:
+      player_hand:
+      - 0.08171959721146398
+      - 0.7079136690647482
+      - 0.9845081332300543
+      - 0.8482014388489209
+      player_played:
+      - 0.1847405112316034
+      - 0.5345323741007194
+      - 0.9213787761425252
+      - 0.6302158273381295
+      opponent_left:
+      - 0.22075910147172734
+      - 0.3410071942446043
+      - 0.49845081332300545
+      - 0.5352517985611511
+      opponent_right:
+      - 0.5050348567002324
+      - 0.34388489208633094
+      - 0.7652982184353214
+      - 0.541726618705036
+      landlord_cards:
+      - 0.3481797056545314
+      - 0.05827338129496403
+      - 0.4659178931061193
+      - 0.13956834532374102
+  自动布局 · MuMu安卓设备:
+    window_title: MuMu安卓设备
+    layout: {}
+    mode: auto
 yolo_confidence_threshold: 0.6
 yolo_iou_threshold: 0.45
 yolo_model_name: s960(强)
@@ -157,10 +153,10 @@ yolo_to_card_mapping:
 show_layout_status: true
 packed_inference: true
 full_diagnostics: false
-diagnostic_disk_gib: 10.6
+diagnostic_disk_gib: 9.1
 panel_arrangement: horizontal
 last_layouts:
-  manual: 欢乐斗地主
-  auto: 自动布局 · MuMu欢乐斗地主
-opening_trigger: hand_only
+  manual: JJ斗地主
+  auto: 自动布局 · MuMu安卓设备
+opening_trigger: bottom_only
 skip_launcher: false

@@ -60,6 +60,7 @@ from ui.widgets.fluent_controls import (
     SidebarNavButton,
     StatusBadge,
 )
+from ui.widgets.layout_workspace import LayoutEditorWorkspace
 from ui.widgets.responsive_image import ResponsiveImageLabel
 from ui.widgets.switch_control import SwitchControl
 
@@ -129,13 +130,22 @@ class LauncherWindow(QWidget):
         return self._config_store.current
 
     def _build_ui(self) -> None:
-        """搭建左侧导航栏 + 右侧页头/滚动内容/底部固定操作栏三段式结构。"""
-        root = QHBoxLayout(self)
+        """搭建顶层堆栈：常规浏览壳（侧边栏 + 右侧三段式）与内置专注布局编辑工作台。"""
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        self.root_stack = QStackedWidget(self)
+        outer.addWidget(self.root_stack, 1)
+
+        # 视图 0：常规配置中心浏览壳
+        self.main_shell = QWidget(self.root_stack)
+        root = QHBoxLayout(self.main_shell)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
         # 左侧导航栏
-        self.sidebar = QFrame(self)
+        self.sidebar = QFrame(self.main_shell)
         self.sidebar.setObjectName("LauncherSidebar")
         self.sidebar.setFixedWidth(200)
         side_layout = QVBoxLayout(self.sidebar)
@@ -202,19 +212,28 @@ class LauncherWindow(QWidget):
         root.addWidget(self.sidebar)
 
         # 右侧主内容区（页头 + 滚动堆栈 + 固定底部操作栏）
-        right_panel = QWidget(self)
+        right_panel = QWidget(self.main_shell)
         right_layout = QVBoxLayout(right_panel)
         right_layout.setContentsMargins(0, 0, 0, 0)
         right_layout.setSpacing(0)
 
         self.header_frame = QFrame(right_panel)
         self.header_frame.setObjectName("LauncherHeader")
-        header_layout = QVBoxLayout(self.header_frame)
-        header_layout.setContentsMargins(26, 16, 26, 14)
-        header_layout.setSpacing(0)
+        header_layout = QHBoxLayout(self.header_frame)
+        header_layout.setContentsMargins(26, 14, 26, 12)
+        header_layout.setSpacing(12)
         self.lbl_page_title = QLabel(_PAGE_META[0][2], self.header_frame)
         self.lbl_page_title.setObjectName("LauncherPageTitle")
         header_layout.addWidget(self.lbl_page_title)
+        header_layout.addStretch(1)
+
+        self.btn_new_layout = QPushButton(" 新建布局", self.header_frame)
+        self.btn_new_layout.setObjectName("PrimaryButton")
+        self.btn_new_layout.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.btn_new_layout.setIconSize(QSize(14, 14))
+        self.btn_new_layout.setToolTip("在当前窗口内新建手动框选或自动布局")
+        self.btn_new_layout.clicked.connect(lambda: self.open_layout_workspace("manual", None))
+        header_layout.addWidget(self.btn_new_layout)
         right_layout.addWidget(self.header_frame)
 
         self.page_stack = QStackedWidget(right_panel)
@@ -252,6 +271,17 @@ class LauncherWindow(QWidget):
 
         right_layout.addWidget(self.footer_frame)
         root.addWidget(right_panel, 1)
+        self.root_stack.addWidget(self.main_shell)
+
+        # 视图 1：页内二级专注布局编辑工作台（进入时自动隐藏左侧栏，整窗供画布使用）
+        self.layout_workspace = LayoutEditorWorkspace(
+            config_store=self._config_store,
+            parent=self.root_stack,
+        )
+        self.layout_workspace.back_requested.connect(self._exit_layout_workspace)
+        self.layout_workspace.manual_saved.connect(self._on_workspace_manual_saved)
+        self.layout_workspace.auto_saved.connect(self._on_workspace_auto_saved)
+        self.root_stack.addWidget(self.layout_workspace)
 
     @staticmethod
     def _bind_mirror_segments(
@@ -338,7 +368,7 @@ class LauncherWindow(QWidget):
         lbl_ob_title = QLabel("欢迎使用 Han 记牌器 · 3 步完成首次配置", self.onboarding_banner)
         lbl_ob_title.setStyleSheet("font-size: 14px; font-weight: 700;")
         lbl_ob_desc = QLabel(
-            "① 先打开你的斗地主游戏窗口  →  ② 点击右侧「新建手动布局」选窗口微调五区并保存  →  ③ 点击右下角「开始记牌」",
+            "① 先打开你的斗地主游戏窗口  →  ② 点击右上角「新建布局」框选五区或绑定自动布局  →  ③ 点击右下角「开始记牌」",
             self.onboarding_banner,
         )
         lbl_ob_desc.setObjectName("SettingRowDesc")
@@ -350,11 +380,11 @@ class LauncherWindow(QWidget):
         self.btn_onboarding_new = QPushButton("立即新建布局", self.onboarding_banner)
         self.btn_onboarding_new.setObjectName("PrimaryButton")
         self.btn_onboarding_new.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_onboarding_new.clicked.connect(lambda: self._open_manual_editor(None))
+        self.btn_onboarding_new.clicked.connect(lambda: self.open_layout_workspace("manual", None))
         banner_layout.addWidget(self.btn_onboarding_new, 0, Qt.AlignmentFlag.AlignVCenter)
         layout.addWidget(self.onboarding_banner)
 
-        # 布局管理顶部工具栏
+        # 布局筛选工具栏（页头右侧统一放置「+ 新建布局」，此处保持清爽留白）
         toolbar = QHBoxLayout()
         toolbar.setSpacing(10)
         self.seg_layout_filter = SegmentedControl(["全部", "手动框选", "自动布局"], page)
@@ -362,21 +392,9 @@ class LauncherWindow(QWidget):
         toolbar.addWidget(self.seg_layout_filter)
         toolbar.addStretch(1)
 
-        self.btn_new_manual = QPushButton(" 新建手动布局", page)
-        self.btn_new_manual.setObjectName("SecondaryButton")
-        self.btn_new_manual.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_new_manual.setIconSize(QSize(14, 14))
-        self.btn_new_manual.setToolTip("推荐：框选五区并配合拼图检测，识别准确率最高")
-        self.btn_new_manual.clicked.connect(lambda: self._open_manual_editor(None))
-        toolbar.addWidget(self.btn_new_manual)
-
-        self.btn_new_auto = QPushButton(" 新建自动布局", page)
-        self.btn_new_auto.setObjectName("SecondaryButton")
-        self.btn_new_auto.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_new_auto.setIconSize(QSize(14, 14))
-        self.btn_new_auto.setToolTip("免框选，直接选择游戏窗口即可使用")
-        self.btn_new_auto.clicked.connect(lambda: self._open_auto_editor(None))
-        toolbar.addWidget(self.btn_new_auto)
+        lbl_filter_hint = QLabel("点击卡片切换 · 点右侧图标页内编辑", page)
+        lbl_filter_hint.setObjectName("SettingRowDesc")
+        toolbar.addWidget(lbl_filter_hint)
         layout.addLayout(toolbar)
 
         # 卡片式布局列表容器
@@ -747,18 +765,18 @@ class LauncherWindow(QWidget):
             for btn in self._nav_buttons:
                 btn.refresh_icon(self._tokens)
             self.engine_badge.apply_theme(self._tokens)
-            fg = QColor(self._tokens.text_primary)
             accent = QColor(self._tokens.accent)
-            self.btn_new_manual.setIcon(line_icon("plus", fg))
-            self.btn_new_auto.setIcon(line_icon("sparkle", fg))
+            self.btn_new_layout.setIcon(line_icon("plus", QColor("#FFFFFF")))
             self.btn_start_tracking.setIcon(line_icon("play", QColor("#FFFFFF")))
             if hasattr(self, "btn_copy_qq"):
                 self.btn_copy_qq.setIcon(line_icon("copy", accent))
+            if hasattr(self, "layout_workspace"):
+                self.layout_workspace.apply_theme(self._tokens)
         finally:
             self._applying_theme = False
 
     def _switch_page(self, index: int) -> None:
-        """切换右侧页面并更新页头标题与侧边栏图标强调色。
+        """切换右侧页面并更新页头标题、新建按钮可见性与侧边栏图标强调色。
 
         Args:
             index: 0～4 导航页索引。
@@ -768,6 +786,7 @@ class LauncherWindow(QWidget):
         self.page_stack.setCurrentIndex(index)
         _, _, title = _PAGE_META[index]
         self.lbl_page_title.setText(title)
+        self.btn_new_layout.setVisible(index == 0)
         for btn in self._nav_buttons:
             btn.refresh_icon(self._tokens)
 
@@ -805,6 +824,8 @@ class LauncherWindow(QWidget):
             if self._layout_filter == 2 and mode != "auto":
                 continue
             entries.append((name, cfg))
+        # 所有手动框选排在自动布局上方，同类型内部保持原创建顺序。
+        entries.sort(key=lambda item: 1 if item[1].get("mode") == "auto" else 0)
 
         if not entries:
             empty_card = SettingsCard("", self.layout_cards_host)
@@ -872,21 +893,78 @@ class LauncherWindow(QWidget):
         if confirm == QMessageBox.StandardButton.Yes:
             self._owner.on_layout_delete_clicked(self, layout_name)
 
+    @property
+    def is_editing_layout(self) -> bool:
+        """返回当前是否正处于配置中心内置布局编辑子页。"""
+        return self.root_stack.currentIndex() == 1
+
+    def open_layout_workspace(self, mode: str = "manual", layout_name: str | None = None) -> None:
+        """在配置中心窗口内切入专注布局编辑工作台，不额外弹出独立窗口。
+
+        Args:
+            mode: ``manual`` 或 ``auto``。
+            layout_name: 已有布局名；``None`` 表示新建。
+        """
+        self.layout_workspace.open_session(mode, layout_name)
+        self.root_stack.setCurrentIndex(1)
+
+    def _exit_layout_workspace(self) -> None:
+        """退出页内布局编辑子页并恢复常规浏览壳与最新卡片列表。"""
+        self.root_stack.setCurrentIndex(0)
+        self.refresh_layout_list()
+
+    def confirm_close_active_editor(self) -> bool:
+        """关闭前检查内置布局工作台是否有未保存修改。
+
+        Returns:
+            允许继续关闭时为 True，用户选择留下编辑时为 False。
+        """
+        if not self.is_editing_layout:
+            return True
+        if not self.layout_workspace.confirm_discard():
+            return False
+        self._exit_layout_workspace()
+        return True
+
+    def _on_workspace_manual_saved(self, saved_name: str, set_current: bool) -> None:
+        """内置手动布局保存完成后返回首页列表并按需提交切换。
+
+        Args:
+            saved_name: 成功保存的手动布局名。
+            set_current: 用户是否勾选了保存后设为当前布局。
+        """
+        self.root_stack.setCurrentIndex(0)
+        apply_saved = bool(set_current) or saved_name == self._owner.layout_name
+        self.refresh_layout_list(selected_name=saved_name if apply_saved else self._owner.displayed_layout_name)
+        if apply_saved and not self._owner._closing:
+            self._owner.on_layout_changed(saved_name)
+
+    def _on_workspace_auto_saved(self, name: str, window_title: str) -> None:
+        """内置自动布局表单提交后返回首页列表并交由主窗口经后端确认后保存。
+
+        Args:
+            name: 自动布局名称。
+            window_title: 目标游戏窗口标题。
+        """
+        self.root_stack.setCurrentIndex(0)
+        self._owner.submit_auto_layout(name, window_title)
+        self.refresh_layout_list()
+
     def _open_manual_editor(self, layout_name: str | None) -> None:
-        """委托主窗口协调器打开手动布局编辑器，期间临时隐藏本大厅。
+        """在配置中心内打开手动框选编辑页。
 
         Args:
             layout_name: 已有布局名，``None`` 为新建。
         """
-        self._owner.on_layout_editor_clicked(self, layout_name)
+        self.open_layout_workspace("manual", layout_name)
 
     def _open_auto_editor(self, layout_name: str | None) -> None:
-        """委托主窗口协调器打开自动布局对话框，期间临时隐藏本大厅。
+        """在配置中心内打开自动布局编辑页。
 
         Args:
             layout_name: 已有自动布局名，``None`` 为新建。
         """
-        self._owner.on_auto_layout_clicked(self, layout_name)
+        self.open_layout_workspace("auto", layout_name)
 
     def _on_diag_disk_edited(self) -> None:
         """提交编辑后的诊断磁盘上限。"""
@@ -905,12 +983,12 @@ class LauncherWindow(QWidget):
             answer = QMessageBox.question(
                 self,
                 "请先新建布局",
-                "当前还没有配置指向游戏窗口的有效布局。\n是否现在打开「新建手动布局」？",
+                "当前还没有配置指向游戏窗口的有效布局。\n是否现在打开「新建布局」？",
                 QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
                 QMessageBox.StandardButton.Yes,
             )
             if answer == QMessageBox.StandardButton.Yes:
-                self._open_manual_editor(None)
+                self.open_layout_workspace("manual", None)
             return
         self.start_tracking_requested.emit()
 
@@ -1085,11 +1163,14 @@ class LauncherWindow(QWidget):
                 self._rebuild_layout_cards()
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        """关闭大厅时：若已进入记牌则仅隐藏返回记牌器，否则退出整个程序。
+        """关闭大厅前先保护内置编辑器未保存修改；已进入记牌仅隐藏，否则退出整个程序。
 
         Args:
             event: Qt 关闭事件。
         """
+        if not self.confirm_close_active_editor():
+            event.ignore()
+            return
         if self._tracking_active:
             event.ignore()
             self.hide()
