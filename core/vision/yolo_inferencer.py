@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import gc
 import os
 import re
 import time
@@ -157,7 +158,10 @@ class YoloInferencer:
             if backend == "onnx":
                 self._simplify_onnx(candidate)
             validated = self._prepare_configured_model(YOLO(str(candidate), task="detect"), device)
+            # 显式解除预测器循环引用并触发回收，确保 Windows 在原子替换前释放底层模型文件句柄。
+            validated.predictor = None
             del validated
+            gc.collect()
             cache.publish(candidate)
         return self._prepare_configured_model(YOLO(str(cache.artifact), task="detect"), device)
 

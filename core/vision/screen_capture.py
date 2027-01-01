@@ -18,6 +18,31 @@ import win32gui
 import win32ui
 from PIL import Image
 
+_DPI_SETTER_CONFIGURED: object | None = None
+_PRINT_WINDOW_CONFIGURED: object | None = None
+
+
+def _get_dpi_setter() -> object | None:
+    """获取 ``SetThreadDpiAwarenessContext`` 并仅在句柄变化时设置一次签名，兼容单测补丁。"""
+    global _DPI_SETTER_CONFIGURED
+    setter = getattr(ctypes.windll.user32, 'SetThreadDpiAwarenessContext', None)
+    if setter is not None and setter is not _DPI_SETTER_CONFIGURED:
+        setter.argtypes = [ctypes.c_void_p]
+        setter.restype = ctypes.c_void_p
+        _DPI_SETTER_CONFIGURED = setter
+    return setter
+
+
+def _get_print_window() -> object:
+    """获取 ``PrintWindow`` 并仅在句柄变化时设置一次签名，兼容单测补丁。"""
+    global _PRINT_WINDOW_CONFIGURED
+    fn = ctypes.windll.user32.PrintWindow
+    if fn is not _PRINT_WINDOW_CONFIGURED:
+        fn.argtypes = [wintypes.HWND, wintypes.HDC, wintypes.UINT]
+        fn.restype = wintypes.BOOL
+        _PRINT_WINDOW_CONFIGURED = fn
+    return fn
+
 
 class _GdiDC(Protocol):
     """仅声明截图清理所需的设备上下文接口。"""
@@ -64,6 +89,7 @@ class ScreenCapture:
 
         self.window_title = window_title
         self.last_capture_method: str = 'unavailable'
+        self._missing_logged: bool = False
 
     @staticmethod
     def _release_gdi(
@@ -112,13 +138,11 @@ class ScreenCapture:
         Raises:
             RuntimeError: 系统提供线程DPI接口，但无法建立非虚拟化坐标系。
         """
-        setter = getattr(ctypes.windll.user32, 'SetThreadDpiAwarenessContext', None)
+        setter = _get_dpi_setter()
         if setter is None:
             # 较旧系统沿用构造时设置的进程DPI模式。
             yield
             return
-        setter.argtypes = [ctypes.c_void_p]
-        setter.restype = ctypes.c_void_p
         previous = setter(ctypes.c_void_p(-4))  # PER_MONITOR_AWARE_V2
         if not previous:
             previous = setter(ctypes.c_void_p(-3))  # PER_MONITOR_AWARE
@@ -143,11 +167,39 @@ class ScreenCapture:
         with self._physical_pixel_coordinates():
             hwnd = win32gui.FindWindow(None, self.window_title)
             if not hwnd:
-                print(f"没找到窗口: {self.window_title}")
+                if not self._missing_logged:
+                    print(f"没找到窗口: {self.window_title}")
+                    self._missing_logged = True
                 return None
+            self._missing_logged = False
             if win32gui.IsIconic(hwnd):
                 return None
             return self._capture_physical_window(hwnd)
+
+    @staticmethod
+    def _has_nonblack_center(image: Image.Image) -> bool:
+        """先用 8×8 稀疏网格探针检测中心非黑像素，全黑时再兜底整块校验，避免每帧拷贝大半张图。
+
+        Args:
+            image: 由 ``PrintWindow`` 渲染得到的完整 RGB 截图。
+
+        Returns:
+            中心区域存在任意非纯黑像素时为 True，全黑时为 False。
+        """
+        w, h = image.size
+        x0, y0, x1, y1 = w // 8, h // 8, w - w // 8, h - h // 8
+        if x0 >= x1 or y0 >= y1:
+            return image.getbbox() is not None
+        cw, ch = x1 - x0, y1 - y0
+        steps_x = min(8, cw)
+        steps_y = min(8, ch)
+        for iy in range(steps_y):
+            py = y0 + (iy * 2 + 1) * ch // (steps_y * 2)
+            for ix in range(steps_x):
+                px = x0 + (ix * 2 + 1) * cw // (steps_x * 2)
+                if image.getpixel((px, py)) != (0, 0, 0):
+                    return True
+        return image.crop((x0, y0, x1, y1)).getbbox() is not None
 
     def _capture_physical_window(self, hwnd: int) -> Image.Image:
         """在调用方建立的物理像素坐标系中读取整个窗口矩形。
@@ -197,13 +249,10 @@ class ScreenCapture:
                 # 桌面拷贝会把覆盖目标的预览/设置窗口也截进去，造成局部画面或递归预览。
                 # 优先由目标窗口绘制完整内容；部分GPU窗口不支持时才读可见桌面。
                 mem_dc.PatBlt((0, 0), (w, h), win32con.BLACKNESS)
-                print_window = ctypes.windll.user32.PrintWindow
-                print_window.argtypes = [wintypes.HWND, wintypes.HDC, wintypes.UINT]
-                print_window.restype = wintypes.BOOL
+                print_window = _get_print_window()
                 if print_window(hwnd, mem_dc.GetSafeHdc(), 2):  # PW_RENDERFULLCONTENT
                     rendered = read_pixels()
-                    center = rendered.crop((w//8, h//8, w-w//8, h-h//8))
-                    if center.getbbox() is not None:
+                    if self._has_nonblack_center(rendered):
                         self.last_capture_method = 'window'
                         return rendered
 

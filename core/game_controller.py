@@ -279,6 +279,8 @@ class GameController:
         jack_labels = {label for label, card in settings.YOLO_TO_CARD_MAPPING.items() if card == 'J'}
         full_label = '自动布局整图' if isinstance(self.layout_analyzer, AutoLayoutAnalyzer) else '手动布局原图'
         names: list[str] = []
+        self.packed_pipeline.last_filtered_in_pipeline = False
+        self.packed_pipeline.last_filter_removed = []
         buf = getattr(self, "_frame_buffer", None)
         if buf is not None and buf.is_running:
             prepared = buf.take_latest(timeout=2.0)
@@ -297,6 +299,8 @@ class GameController:
                 capture_ms = prepared.capture_ms
                 if img is not None:
                     self._last_capture_size = img.size
+                    if prepared.packed_mode:
+                        self.packed_pipeline.sync_scale_context(img.size, self.layout_config["layout"])
                 if hasattr(self.screen_capture, "last_capture_method"):
                     self.screen_capture.last_capture_method = prepared.capture_method
                 if trace:
@@ -339,22 +343,32 @@ class GameController:
             preview_ms = 0.0
         valid_frame = img is not None and raw_result is not None and getattr(raw_result, "boxes", None) is not None
         size = img.size if img is not None and valid_frame else (0, 0)
-        cards = read_yolo_boxes(raw_result, size)
+        is_auto = isinstance(self.layout_analyzer, AutoLayoutAnalyzer)
         visual_started = time.perf_counter()
-        if img is not None and len(cards) > 1:
-            filtered, removed = resolve_duplicate_detections(
-                read_detections(raw_result), joker_labels=joker_labels, jack_labels=jack_labels,
-            )
-            if removed:
-                raw_result = self.yolo_inferencer.restore_result(raw_result, img, filtered)
-                cards = read_yolo_boxes(raw_result, size)
-                if trace and not trace.cancelled:
-                    trace.payload['visual_filter'] = {
-                        'code': 'duplicate_detections_resolved',
-                        'policy': 'confidence_with_joker_over_j',
-                        'removed': [{'name': item.name, 'bbox': list(item.bbox),
-                                     'confidence': item.confidence} for item in removed],
-                    }
+        if self.packed_pipeline.last_filtered_in_pipeline:
+            removed = self.packed_pipeline.last_filter_removed
+            if removed and trace and not trace.cancelled:
+                trace.payload['visual_filter'] = {
+                    'code': 'duplicate_detections_resolved',
+                    'policy': 'confidence_with_joker_over_j',
+                    'removed': [{'name': item.name, 'bbox': list(item.bbox),
+                                 'confidence': item.confidence} for item in removed],
+                }
+        elif valid_frame and img is not None:
+            detections = read_detections(raw_result)
+            if len(detections) > 1:
+                filtered, removed = resolve_duplicate_detections(
+                    detections, joker_labels=joker_labels, jack_labels=jack_labels,
+                )
+                if removed:
+                    raw_result = self.yolo_inferencer.restore_result(raw_result, img, filtered)
+                    if trace and not trace.cancelled:
+                        trace.payload['visual_filter'] = {
+                            'code': 'duplicate_detections_resolved',
+                            'policy': 'confidence_with_joker_over_j',
+                            'removed': [{'name': item.name, 'bbox': list(item.bbox),
+                                         'confidence': item.confidence} for item in removed],
+                        }
         visual_filter_ms = (time.perf_counter()-visual_started)*1000
         
         # 几何布局分析（把 raw box 切分到不同区域并做二维排序）
@@ -362,9 +376,10 @@ class GameController:
         # 输出：{区域名: [{"bbox": (x1,y1,x2,y2), "name": yolo_label}, ...]}
         observation: LayoutObservation | None = None
         known_regions: set[str] | None = None
-        if isinstance(self.layout_analyzer, AutoLayoutAnalyzer):
+        if is_auto:
             if not isinstance(self.tracker, DoudizhuTracker):
                 raise ValueError("自动布局仅支持斗地主")
+            cards = read_yolo_boxes(raw_result, size)
             observation = self.layout_analyzer.observe(cards, size, self.config.frame_length)
             region_boxes = observation.as_boxes()
             known_regions = set(region_boxes)

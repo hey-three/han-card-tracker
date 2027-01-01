@@ -177,6 +177,23 @@ class CaptureIntegrityTests(unittest.TestCase):
             window.deleteLater()
             QCoreApplication.sendPostedEvents(None,QEvent.Type.DeferredDelete)
 
+    def test_has_nonblack_center_uses_fast_probe_and_falls_back_accurately(self) -> None:
+        """正常彩色图由稀疏探针零拷贝直接通过，全黑图与稀疏缝隙亮点仍准确识别。"""
+        from core.vision.screen_capture import ScreenCapture
+
+        normal = Image.new('RGB', (1280, 720), (30, 80, 40))
+        with patch.object(normal, 'crop', side_effect=AssertionError('正常画面不应整块裁切')) as crop:
+            self.assertTrue(ScreenCapture._has_nonblack_center(normal))
+            crop.assert_not_called()
+
+        black = Image.new('RGB', (640, 360), (0, 0, 0))
+        self.assertFalse(ScreenCapture._has_nonblack_center(black))
+
+        # 仅在中心区域非网格点处有 1 个亮像素，兜底全检仍应返回 True
+        sparse_dot = Image.new('RGB', (640, 360), (0, 0, 0))
+        sparse_dot.putpixel((81, 46), (255, 255, 255))
+        self.assertTrue(ScreenCapture._has_nonblack_center(sparse_dot))
+
 
 if __name__ == '__main__':
     unittest.main()

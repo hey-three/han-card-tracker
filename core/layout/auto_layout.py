@@ -5,12 +5,13 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import cached_property
 from math import isfinite
 from statistics import median
 from typing import cast
 
 from core.layout.bottom_region import BottomRegion
-from core.types import Box, BoxTensor, ClassTensor, YoloBoxes, YoloResult
+from core.types import Box, YoloResult
 
 
 REGIONS = ("player_hand", "landlord_cards", "opponent_left", "player_played", "opponent_right")
@@ -55,20 +56,20 @@ class CardGroup:
 
     cards: list[CardBox]
 
-    @property
+    @cached_property
     def bounds(self) -> Box:
-        """返回整组牌的边界。"""
+        """返回并缓存整组牌的边界。"""
         return (min(c.bbox[0] for c in self.cards), min(c.bbox[1] for c in self.cards),
                 max(c.bbox[2] for c in self.cards), max(c.bbox[3] for c in self.cards))
 
-    @property
+    @cached_property
     def height(self) -> float:
-        """返回单牌高度中位数，避免把双行整体高度当作单牌高度。"""
+        """返回并缓存单牌高度中位数，避免把双行整体高度当作单牌高度。"""
         return median(c.bbox[3] - c.bbox[1] for c in self.cards)
 
-    @property
+    @cached_property
     def signature(self) -> tuple[str, ...]:
-        """返回与换行、左右顺序无关的多重集签名。"""
+        """返回并缓存与换行、左右顺序无关的多重集签名。"""
         return tuple(sorted(c.name for c in self.cards))
 
 
@@ -506,8 +507,6 @@ class AutoLayoutAnalyzer:
                 regions.pop(role)
             if count >= required:
                 self._anchors[role] = self._anchor(assigned_group, role)
-        if not hand_cards and not bottom_cards and not groups:
-            return LayoutObservation(message="自动布局：等待有效画面")
         moving = any(role not in regions for role in PLAY_REGIONS)
         if not moving:
             self._last_visible = assignments

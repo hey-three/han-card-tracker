@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from math import ceil, floor, isfinite
 
-from core.types import Box, Detection, Rect, YoloResult, overlap, read_detections
+from core.types import Box, Detection, Rect, overlap
 
 PACKED_CANVAS_SIZE = (640, 640)
 
@@ -151,36 +150,6 @@ class PackingPlan:
                 raise ValueError("图块超出固定画布")
         self.canvas_size = enclosing if canvas_size is None else canvas_size
 
-    def fit(self, canvas_size: tuple[int, int] = PACKED_CANVAS_SIZE) -> PackingPlan:
-        """把整套排列等比例放入固定画布，留灰边，不按每块分别放大。
-
-        Args:
-            canvas_size: 目标正整数宽高，默认固定 640×640。
-
-        Returns:
-            原图 source 不变、目标矩形已缩放且居中的新规划。像素取整误差小于一像素。
-
-        Raises:
-            TypeError: 目标尺寸类型错误。
-            ValueError: 尺寸非正，或小到无法容纳图块及其间隔。
-        """
-        if (not isinstance(canvas_size, tuple) or len(canvas_size) != 2
-                or any(type(v) is not int for v in canvas_size)):
-            raise TypeError("目标画布尺寸必须是整数二元组")
-        if min(canvas_size) <= 0:
-            raise ValueError("目标画布尺寸必须为正")
-        width, height = self.canvas_size
-        scale = min(canvas_size[0]/width, canvas_size[1]/height)
-        dx, dy = (canvas_size[0]-round(width*scale))//2, (canvas_size[1]-round(height*scale))//2
-        tiles = [Tile(t.source, dx+round(t.x*scale), dy+round(t.y*scale),
-                      (round(t.render_size[0]*scale), round(t.render_size[1]*scale)), t.source_region) for t in self.tiles]
-        # 取整后相邻图块仍需有至少一个空白像素，不能引入重叠所有权。
-        if any(not (a.bounds[2] < b.bounds[0] or b.bounds[2] < a.bounds[0]
-                    or a.bounds[3] < b.bounds[1] or b.bounds[3] < a.bounds[1])
-               for i, a in enumerate(tiles) for b in tiles[i+1:]):
-            raise ValueError("固定画布太小，图块重叠或没有空白间隔")
-        return PackingPlan(self.size, tiles, canvas_size)
-
     def restore(self, detections: Sequence[Detection]) -> tuple[list[Detection], str]:
         """还原检测并消除跨块同类副本；忽略灰缝伪框和内部切口残片，绝不整帧作废。
 
@@ -234,73 +203,3 @@ class PackingPlan:
                        and overlap(old.bbox, detection.bbox) < .65 for old, old_index in kept):
                 kept.append((detection, index))
         return [d for d, _ in kept], ""
-
-
-def make_plan(size: tuple[int, int], regions: Sequence[Box], guard: float = .04) -> PackingPlan:
-    """提供旧式排列用于历史面积对照；正式手动链路使用 make_square_plan。
-
-    Args:
-        size: 正整数原图宽高。
-        regions: 非空区域序列，坐标在 0~1 以内。
-        guard: 中心切口左右各保留的原图宽度比例，默认 4%；运行链路还参考实测牌框宽度。
-    Returns:
-        无逐块缩放的拼图规划；模型执行自己的等比例缩放。
-    Raises:
-        TypeError: 尺寸或参数类型错误。
-        ValueError: 尺寸非正、矩形无效、保护比例不合法。
-    Examples:
-        >>> len(make_plan((1000, 200), [(0., 0., 1., 1.)]).tiles)
-        2
-    """
-    if not isinstance(size, tuple) or len(size) != 2 or any(type(v) is not int for v in size):
-        raise TypeError("图像尺寸必须是整数二元组")
-    if type(guard) not in (int, float):
-        raise TypeError("切口保护比例必须是数字")
-    if min(size) <= 0 or not isfinite(guard) or not 0 < guard < .25 or not regions:
-        raise ValueError("图像尺寸、保护比例或区域列表无效")
-    width, height = size
-    rects: list[Rect] = []
-    for region in regions:
-        if not isinstance(region, (list, tuple)) or len(region) != 4 or any(type(v) not in (int, float) for v in region):
-            raise TypeError("区域必须包含四个数字")
-        a, b, c, d = region
-        if not all(isfinite(v) for v in region) or not (0 <= a < c <= 1 and 0 <= b < d <= 1):
-            raise ValueError("区域必须是归一化非空矩形")
-        rects.append((floor(a*width), floor(b*height), ceil(c*width), ceil(d*height)))
-    merged = True
-    while merged:
-        merged = False
-        for i in range(len(rects)):
-            for j in range(i+1, len(rects)):
-                first, second = rects[i], rects[j]
-                # 相邻区域向外取整可能仅重叠一像素；不能因此把手牌长条重新并回整图。
-                if (min(first[2], second[2])-max(first[0], second[0]) > 1
-                        and min(first[3], second[3])-max(first[1], second[1]) > 1):
-                    rects[i] = (min(first[0], second[0]), min(first[1], second[1]),
-                                max(first[2], second[2]), max(first[3], second[3]))
-                    rects.pop(j)
-                    merged = True
-                    break
-            if merged:
-                break
-    pieces: list[Rect] = []
-    for a, b, c, d in rects:
-        if c-a > 2.4*(d-b) and c-a >= 16:
-            center, margin = (a+c)//2, min((c-a)//4, max(2, ceil(width*guard)))
-            pieces.extend(((a, b, min(c, center+margin), d), (max(a, center-margin), b, c, d)))
-        else:
-            pieces.append((a, b, c, d))
-    gap = max(4, round(min(size)*.01))
-    candidates: list[PackingPlan] = []
-    for columns in range(1, len(pieces)+1):
-        tiles: list[Tile] = []
-        y = 0
-        for start in range(0, len(pieces), columns):
-            row = pieces[start:start+columns]
-            x = 0
-            for rect in row:
-                tiles.append(Tile(rect, x, y))
-                x += rect[2]-rect[0]+gap
-            y += max(r[3]-r[1] for r in row)+gap
-        candidates.append(PackingPlan(size, tiles))
-    return min(candidates, key=lambda p: (max(p.canvas_size), p.canvas_size[0]*p.canvas_size[1]))

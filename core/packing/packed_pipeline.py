@@ -82,6 +82,8 @@ class PackedPipeline:
         self.timings: dict[str, float] = {}
         self.scale_profile = AdaptivePackingScales()
         self._scale_context: tuple[object, ...] | None = None
+        self.last_filtered_in_pipeline: bool = False
+        self.last_filter_removed: list[Detection] = []
 
     def reset(self) -> None:
         """清除几何和画布；不复用上个模型、布局或会话的规划。"""
@@ -93,6 +95,20 @@ class PackedPipeline:
         self._metrics = {}
         self.scale_profile = AdaptivePackingScales()
         self._scale_context = None
+        self.last_filtered_in_pipeline = False
+        self.last_filter_removed = []
+
+    def sync_scale_context(self, size: tuple[int, int], layout: Mapping[str, Sequence[float]]) -> None:
+        """核对截图尺寸与完整布局上下文，变化时先清空旧尺度再接纳新尺寸样本。
+
+        Args:
+            size: 当前截图宽高。
+            layout: 全部手动区域，阶段切换不改变此上下文。
+        """
+        context = (size, tuple((k, tuple(v)) for k, v in sorted(layout.items())))
+        if context != self._scale_context:
+            self.scale_profile = AdaptivePackingScales()
+            self._scale_context = context
 
     def scale_weights(self, size: tuple[int, int], layout: Mapping[str, Sequence[float]],
                       names: Sequence[str]) -> list[float]:
@@ -105,10 +121,7 @@ class PackedPipeline:
         Returns:
             从当前会话单牌框学习的缩放权重。
         """
-        context = (size, tuple((k, tuple(v)) for k, v in sorted(layout.items())))
-        if context != self._scale_context:
-            self.scale_profile = AdaptivePackingScales()
-            self._scale_context = context
+        self.sync_scale_context(size, layout)
         return self.scale_profile.weights(names)
 
     def _render(self, image: Image.Image, plan: PackingPlan) -> Image.Image:
@@ -177,6 +190,74 @@ class PackedPipeline:
                 trace.cancel()
         return raw, elapsed
 
+    def _run_packed_plan(
+        self,
+        image: Image.Image,
+        canvas: Image.Image,
+        plan: PackingPlan,
+        detector: Detector,
+        regions: Sequence[Box],
+        region_names: Sequence[str] | None,
+        trace: DiagnosticFrame | None,
+        *,
+        joker_labels: Collection[str],
+        jack_labels: Collection[str],
+    ) -> tuple[object | None, float]:
+        """共用的拼图推理、坐标还原、单次去重与在线尺度学习执行器。
+
+        Args:
+            image: 原始游戏窗口截图。
+            canvas: 本帧拼图 RGB 画布。
+            plan: 对应拼图规划。
+            detector: 当前模型实例。
+            regions: 本阶段参与拼图的归一化矩形序列。
+            region_names: 与 ``regions`` 对应的区域键名；为空时跳过在线尺度更新。
+            trace: 可选诊断记录器。
+            joker_labels: 大小王类别名集合。
+            jack_labels: 普通 J 类别名集合。
+
+        Returns:
+            ``(已去重的原图坐标结果或 None, 模型调用耗时毫秒)``。
+        """
+        region_count = len(regions)
+        call_pending = False
+        call_started = 0.0
+        inference_ms = 0.0
+        reason = ""
+        try:
+            self.timings["model_calls"] += 1
+            call_started, call_pending = perf_counter(), True
+            self.last_input = canvas
+            self.last_input_plan = plan
+            raw, elapsed = self._model_call(detector, canvas, True, trace, plan)
+            call_pending = False
+            inference_ms += elapsed
+            restore_start = perf_counter()
+            cards, reason = plan.restore(read_detections(raw))
+            if not reason and raw is not None and getattr(raw, 'boxes', None) is not None:
+                clean_cards, removed = resolve_duplicate_detections(
+                    cards, joker_labels=joker_labels, jack_labels=jack_labels,
+                )
+                self.last_filtered_in_pipeline = True
+                self.last_filter_removed = removed
+                result = detector.restore_result(raw, image, clean_cards)
+                if region_names:
+                    self.scale_profile.observe(
+                        clean_cards, image.size, region_names, regions, joker_labels=joker_labels,
+                    )
+                self.timings["restore_ms"] = (perf_counter() - restore_start) * 1000
+                self.route = f"手动 {region_count} 区拼图 {plan.canvas_size[0]}×{plan.canvas_size[1]}"
+                return result, inference_ms
+            reason = reason or "拼图输出无效"
+            self.timings["restore_ms"] = (perf_counter() - restore_start) * 1000
+        except (ValueError, RuntimeError) as exc:
+            if call_pending:
+                inference_ms += (perf_counter() - call_started) * 1000
+            reason = f"拼图异常：{exc}"
+        self.scale_profile.interrupt()
+        self.route = f"手动 {region_count} 区拼图：{reason}，等待下一帧"
+        return None, inference_ms
+
     def detect(self, image: Image.Image | None, detector: Detector, regions: Sequence[Box] | None,
                guard: float = .04, scales: Sequence[float] | None = None,
                canvas_size: tuple[int, int] = (768, 480),
@@ -207,11 +288,9 @@ class PackedPipeline:
         self.timings = {"prepare_ms": 0., "restore_ms": 0., "model_calls": 0.}
         self.last_input = None
         self.last_input_plan = None
-        inference_ms = 0.
+        self.last_filtered_in_pipeline = False
+        self.last_filter_removed = []
         if regions is not None and image is not None:
-            call_pending = False
-            call_started = 0.
-            reason = ""
             try:
                 key = (image.size, tuple(cast(Box, tuple(r)) for r in regions), guard,
                        tuple(scales) if scales is not None else None, canvas_size)
@@ -221,52 +300,29 @@ class PackedPipeline:
                     self._plan_key = key
                     self._metrics = plan_metrics(self._plan)
                     self._canvas = None
-                    self.timings["plan_ms"] = (perf_counter()-start)*1000
+                    self.timings["plan_ms"] = (perf_counter() - start) * 1000
                 else:
                     self.timings["plan_ms"] = 0.
                 plan = self._plan
                 self.timings.update(self._metrics)
                 self.timings["region_count"] = float(len(regions))
                 canvas = self._render(image, plan)
-                self.timings["prepare_ms"] = (perf_counter()-start)*1000
-                self.timings["model_calls"] += 1
-                call_started, call_pending = perf_counter(), True
-                self.last_input = canvas
-                self.last_input_plan = plan
-                raw, elapsed = self._model_call(detector, canvas, True, trace, plan)
-                call_pending = False
-                inference_ms += elapsed
-                restore_start = perf_counter()
-                cards, reason = plan.restore(read_detections(raw))
-                if not reason and raw is not None and getattr(raw, 'boxes', None) is not None:
-                    result = detector.restore_result(raw, image, cards)
-                    if region_names is not None:
-                        clean_cards, _ = resolve_duplicate_detections(
-                            cards, joker_labels=joker_labels, jack_labels=jack_labels,
-                        )
-                        self.scale_profile.observe(
-                            clean_cards, image.size, region_names, regions, joker_labels=joker_labels,
-                        )
-                    self.timings["restore_ms"] = (perf_counter()-restore_start)*1000
-                    self.route = f"手动 {len(regions)} 区拼图 {plan.canvas_size[0]}×{plan.canvas_size[1]}"
-                    return result, inference_ms
-                reason = reason or "拼图输出无效"
-                self.timings["restore_ms"] = (perf_counter()-restore_start)*1000
+                self.timings["prepare_ms"] = (perf_counter() - start) * 1000
             except (ValueError, RuntimeError) as exc:
-                if call_pending:
-                    inference_ms += (perf_counter()-call_started)*1000
-                reason = f"拼图异常：{exc}"
-            self.scale_profile.interrupt()
-            self.route = f"手动 {len(regions)} 区拼图：{reason}，等待下一帧"
-            return None, inference_ms
-        self.timings["prepare_ms"] = (perf_counter()-start)*1000
+                self.scale_profile.interrupt()
+                self.route = f"手动 {len(regions)} 区拼图：拼图异常：{exc}，等待下一帧"
+                return None, 0.0
+            return self._run_packed_plan(
+                image, canvas, plan, detector, regions, region_names, trace,
+                joker_labels=joker_labels, jack_labels=jack_labels,
+            )
+        self.timings["prepare_ms"] = (perf_counter() - start) * 1000
         self.last_input = image
         self.last_input_plan = None
         result, elapsed = self._model_call(detector, image, False, trace)
-        inference_ms += elapsed
         self.timings["model_calls"] += 1
         self.route = full_label if regions is None else "截图不可用"
-        return result, inference_ms
+        return result, elapsed
 
     def detect_prepared(
         self,
@@ -299,7 +355,8 @@ class PackedPipeline:
         }
         self.last_input = None
         self.last_input_plan = None
-        inference_ms = 0.0
+        self.last_filtered_in_pipeline = False
+        self.last_filter_removed = []
 
         if prepared.packed_mode and prepared.image is not None and prepared.regions is not None:
             region_count = len(prepared.regions)
@@ -309,51 +366,17 @@ class PackedPipeline:
                 self.scale_profile.interrupt()
                 reason = prepared.prepare_error or "拼图准备无效"
                 self.route = f"手动 {region_count} 区拼图：{reason}，等待下一帧"
-                return None, inference_ms
-
-            call_pending = False
-            call_started = 0.0
-            reason = ""
-            try:
-                plan = prepared.plan
-                canvas = prepared.packed_canvas
-                self._plan = plan
-                self.timings["model_calls"] += 1
-                call_started, call_pending = perf_counter(), True
-                self.last_input = canvas
-                self.last_input_plan = plan
-                raw, elapsed = self._model_call(detector, canvas, True, trace, plan)
-                call_pending = False
-                inference_ms += elapsed
-                restore_start = perf_counter()
-                cards, reason = plan.restore(read_detections(raw))
-                if not reason and raw is not None and getattr(raw, 'boxes', None) is not None:
-                    result = detector.restore_result(raw, prepared.image, cards)
-                    if prepared.region_names:
-                        clean_cards, _ = resolve_duplicate_detections(
-                            cards, joker_labels=joker_labels, jack_labels=jack_labels,
-                        )
-                        self.scale_profile.observe(
-                            clean_cards, prepared.image.size, prepared.region_names, prepared.regions,
-                            joker_labels=joker_labels,
-                        )
-                    self.timings["restore_ms"] = (perf_counter() - restore_start) * 1000
-                    self.route = f"手动 {region_count} 区拼图 {plan.canvas_size[0]}×{plan.canvas_size[1]}"
-                    return result, inference_ms
-                reason = reason or "拼图输出无效"
-                self.timings["restore_ms"] = (perf_counter() - restore_start) * 1000
-            except (ValueError, RuntimeError) as exc:
-                if call_pending:
-                    inference_ms += (perf_counter() - call_started) * 1000
-                reason = f"拼图异常：{exc}"
-            self.scale_profile.interrupt()
-            self.route = f"手动 {region_count} 区拼图：{reason}，等待下一帧"
-            return None, inference_ms
+                return None, 0.0
+            self._plan = prepared.plan
+            return self._run_packed_plan(
+                prepared.image, prepared.packed_canvas, prepared.plan, detector,
+                prepared.regions, prepared.region_names, trace,
+                joker_labels=joker_labels, jack_labels=jack_labels,
+            )
 
         self.last_input = prepared.image
         self.last_input_plan = None
         result, elapsed = self._model_call(detector, prepared.image, False, trace)
-        inference_ms += elapsed
         self.timings["model_calls"] += 1
         self.route = full_label if not prepared.packed_mode else "截图不可用"
-        return result, inference_ms
+        return result, elapsed

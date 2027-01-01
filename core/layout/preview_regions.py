@@ -92,7 +92,8 @@ def encode_preview_jpeg(image: Image.Image | None, *, quality: int = 75) -> tupl
         return None, 0.0
     started = time.perf_counter()
     image_buffer = BytesIO()
-    image.convert("RGB").save(image_buffer, format="JPEG", quality=quality)
+    rgb_image = image if image.mode == "RGB" else image.convert("RGB")
+    rgb_image.save(image_buffer, format="JPEG", quality=quality)
     return image_buffer.getvalue(), (time.perf_counter() - started) * 1000
 
 

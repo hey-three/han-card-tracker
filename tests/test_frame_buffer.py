@@ -154,6 +154,34 @@ class FrameBufferTests(unittest.TestCase):
         buf.stop(timeout=2.0)
         self.assertFalse(buf.is_running)
 
+    def test_transient_capture_exception_does_not_kill_background_thread(self) -> None:
+        """截图瞬态抛异常时当作空帧回传，不阻塞超时且后台线程持续存活自动恢复。"""
+        calls = {"n": 0}
+
+        class _FlakyCapture(_FakeCapture):
+            def capture_window(self) -> Image.Image:
+                calls["n"] += 1
+                if calls["n"] == 1:
+                    raise RuntimeError("transient GDI lock")
+                return super().capture_window()
+
+        buf = AsyncFrameBuffer(self._manual_spec(pace_sec=0.01), capture_factory=_FlakyCapture)
+        buf.start()
+        self.addCleanup(buf.stop)
+
+        first = buf.take_latest(timeout=1.0)
+        self.assertIsNotNone(first)
+        assert first is not None
+        self.assertIsNone(first.image)
+        self.assertEqual(first.capture_method, "unavailable")
+        self.assertTrue(buf.is_running)
+
+        recovered = buf.take_latest(timeout=1.0)
+        self.assertIsNotNone(recovered)
+        assert recovered is not None
+        self.assertIsNotNone(recovered.image)
+        self.assertTrue(buf.is_running)
+
 
 if __name__ == "__main__":
     unittest.main()

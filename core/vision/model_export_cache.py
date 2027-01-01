@@ -8,8 +8,29 @@ from pathlib import Path
 import shutil
 import tempfile
 import os
+import time
 
 from core.vision.model_input import ModelInput
+
+_TRANSIENT_WINERRORS = frozenset((5, 32, 33))
+
+
+def _replace_with_retry(src: Path | str, dst: Path | str) -> None:
+    """原子替换文件，仅对 Windows 瞬态占用错误码（5/32/33）做有界短重试。
+
+    Args:
+        src: 源文件路径。
+        dst: 目标文件路径。
+    """
+    for attempt in range(4):
+        try:
+            os.replace(src, dst)
+            return
+        except OSError as exc:
+            if getattr(exc, "winerror", None) in _TRANSIENT_WINERRORS and attempt < 3:
+                time.sleep(0.03 * (attempt + 1))
+                continue
+            raise
 
 
 def file_digest(path: Path) -> str:
@@ -110,8 +131,8 @@ class ModelExportCache:
                 json.dump(data, stream, ensure_ascii=False, sort_keys=True)
                 stream.flush()
                 os.fsync(stream.fileno())
-            os.replace(exported, self.artifact)
-            os.replace(temporary, self.manifest)
+            _replace_with_retry(exported, self.artifact)
+            _replace_with_retry(temporary, self.manifest)
         finally:
             if temporary is not None:
                 Path(temporary).unlink(missing_ok=True)

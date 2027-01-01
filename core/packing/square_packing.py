@@ -221,9 +221,16 @@ def make_square_plan(size: tuple[int, int], regions: Sequence[Box], guard: float
             tuple(sorted(pieces, key=lambda r: (-(r[3]-r[1]), -(r[2]-r[0]), r))),
         }
         for order in sorted(orders):
-            low = 0.
             high = min((side-8)/max(r[2]-r[0], r[3]-r[1]) for r in order)
+            if high < best_score[0]:
+                continue
+            low = 0.
             fitted: list[Tile] | None = None
+            if best_score[0] > 0.:
+                probe = _place(order, best_score[0], side)
+                if probe is None:
+                    continue
+                low, fitted = best_score[0], probe
             for _ in range(12):
                 scale = (low+high)/2
                 placed = _place(order, scale, side)
@@ -294,13 +301,22 @@ def make_rect_plan(size: tuple[int, int], regions: Sequence[Box], scales: Sequen
             tuple(sorted(pieces, key=lambda v: (-(v[0][3]-v[0][1])*v[1], v))),
         }
         for order in sorted(orders):
-            low = 0.
             high = min(min((width-8)/((r[2]-r[0])*w), (height-8)/((r[3]-r[1])*w)) for r, w, _ in order)
+            if high < score[0]:
+                continue
+            piece_rects = [r for r, _, _ in order]
+            piece_weights = [w for _, w, _ in order]
+            piece_parents = [p for _, _, p in order]
+            low = 0.
             fitted: list[Tile] | None = None
+            if score[0] > 0.:
+                probe = _place(piece_rects, score[0], canvas_size, piece_weights, piece_parents)
+                if probe is None:
+                    continue
+                low, fitted = score[0], probe
             for _ in range(12):
                 mid = (low+high)/2
-                placed = _place([r for r, _, _ in order], mid, canvas_size,
-                                [w for _, w, _ in order], [p for _, _, p in order])
+                placed = _place(piece_rects, mid, canvas_size, piece_weights, piece_parents)
                 if placed is None:
                     high = mid
                 else:

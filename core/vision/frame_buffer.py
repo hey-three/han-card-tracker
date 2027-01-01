@@ -247,9 +247,13 @@ class AsyncFrameBuffer:
                 capture_title = spec.window_title
 
             started = perf_counter()
-            image = capture.capture_window()
+            try:
+                image = capture.capture_window()
+                capture_method = getattr(capture, "last_capture_method", "")
+            except Exception:
+                image = None
+                capture_method = "unavailable"
             captured = perf_counter()
-            capture_method = getattr(capture, "last_capture_method", "")
             capture_ms = (captured - started) * 1000
 
             packed_canvas: Image.Image | None = None
