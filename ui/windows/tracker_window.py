@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING
 from PySide6.QtCore import QEvent, QMargins, Qt, QTimer, Slot
 from PySide6.QtGui import QCloseEvent, QResizeEvent, QShowEvent
 from PySide6.QtWidgets import QMainWindow, QMessageBox, QSizePolicy, QStyle, QVBoxLayout, QWidget
+import shiboken6
 
 from config.app_config import AppConfig, ConfigStore
 from config.options import (
@@ -25,22 +26,30 @@ from config.options import (
 )
 import config.settings as settings
 from core.inference_process import InferenceWorker
-from ui.controllers.dialog_coordinator import DialogCoordinator, is_widget_alive
 from ui.controllers.layout_status import compact_layout_status
 from ui.controllers.settings_sync import SettingsController
-from ui.dialogs.auto_layout_dialog import AutoLayoutDialog
-from ui.dialogs.layout_editor_dialog import LayoutEditorDialog
 from ui.theme.styles import COMPACT_WINDOW_WIDTH
 from ui.widgets.card_board import HORIZONTAL_WINDOW_WIDTH, CardBoardPanel
 from ui.widgets.title_bar import MainTitleBar, clip_native_title_overlay, native_caption_button_width
 from ui.windows.preview_window import ScreenshotPreviewDialog
 from utils.layout_editor.reference_store import delete_reference_images, prune_all_reference_images
-from utils.layout_editor.service import list_visible_window_titles
 
 if TYPE_CHECKING:
     from ui.windows.launcher_window import LauncherWindow
 
 _UNSET = object()
+
+
+def _is_widget_alive(widget: QWidget | None) -> bool:
+    """判断 Qt 控件对象是否非空且底层 C++ 对象仍有效。
+
+    Args:
+        widget: 待检查的控件。
+
+    Returns:
+        非空且底层对象未被销毁时为 True。
+    """
+    return widget is not None and shiboken6.isValid(widget)
 
 
 class CardUI(QMainWindow):
@@ -142,7 +151,7 @@ class CardUI(QMainWindow):
         self.name_labels = self.board.name_labels
         self.count_labels = self.board.count_labels
         self.root_layout.addLayout(self.content_layout)
-        self._update_played_cards_visibility()
+        self.board.update_played_visibility(self._show_played_cards)
 
         # 独立多进程推理 worker
         self.worker = InferenceWorker(self.layout_name, config_store=self.config_store)
@@ -170,12 +179,7 @@ class CardUI(QMainWindow):
         self.timer.setInterval(int(self.detect_interval_sec * 1000))
         self.timer.timeout.connect(self.request_one_update)
 
-        self.dialog_coordinator = DialogCoordinator(
-            self,
-            layout_editor_factory=lambda *args, **kwargs: LayoutEditorDialog(*args, **kwargs),
-            auto_layout_factory=lambda *args, **kwargs: AutoLayoutDialog(*args, **kwargs),
-            window_titles_provider=lambda: list_visible_window_titles(),
-        )
+        self._is_settings_open: bool = False
         self.settings_controller = SettingsController(self.worker, self)
         self.settings_controller.failed.connect(self._on_settings_error)
         self.settings_controller.applied.connect(self._refresh_open_settings)
@@ -201,11 +205,24 @@ class CardUI(QMainWindow):
     # ------------------------------------------------------------------
 
     def attach_launcher(self, launcher: LauncherWindow) -> None:
-        """绑定现代化配置大厅，接管启动流转与左上角齿轮入口。
+        """绑定现代化配置大厅，接管启动流转与左上角齿轮入口；重复绑定时自动去重。
 
         Args:
             launcher: 顶层配置大厅窗口实例。
         """
+        if self._launcher is launcher:
+            launcher.update_worker_status(self.worker.state, self.worker.is_loading_model)
+            return
+        if self._launcher is not None and _is_widget_alive(self._launcher):
+            for signal, slot in (
+                (self._launcher.start_tracking_requested, self.enter_tracking_mode),
+                (self._launcher.launcher_hidden, self._on_launcher_hidden),
+                (self._launcher.launcher_exit_requested, self.close),
+            ):
+                try:
+                    signal.disconnect(slot)
+                except (RuntimeError, TypeError):
+                    pass
         self._launcher = launcher
         launcher.start_tracking_requested.connect(self.enter_tracking_mode)
         launcher.launcher_hidden.connect(self._on_launcher_hidden)
@@ -214,7 +231,7 @@ class CardUI(QMainWindow):
 
     def _ensure_launcher(self) -> LauncherWindow:
         """按需懒加载配置大厅，保证独立创建 ``CardUI`` 时点击设置也能正常打开。"""
-        if self._launcher is None or not is_widget_alive(self._launcher):
+        if self._launcher is None or not _is_widget_alive(self._launcher):
             from ui.windows.launcher_window import LauncherWindow
 
             launcher = LauncherWindow(self, config_store=self.config_store)
@@ -226,7 +243,7 @@ class CardUI(QMainWindow):
         """从配置大厅进入悬浮记牌器模式，恢复置顶并立刻启动定时检测。"""
         self._tracking_started = True
         self._is_settings_open = False
-        if self._launcher is not None and is_widget_alive(self._launcher):
+        if self._launcher is not None and _is_widget_alive(self._launcher):
             self._launcher.set_tracking_active(True)
             self._launcher.hide()
         self.show()
@@ -243,40 +260,8 @@ class CardUI(QMainWindow):
             self._apply_always_on_top_state(self.config.always_on_top)
             self._start_timer_if_allowed()
 
-    @property
-    def _is_settings_open(self) -> bool:
-        """返回当前是否存在未关闭的配置大厅会话。"""
-        return self.dialog_coordinator.is_settings_open
-
-    @_is_settings_open.setter
-    def _is_settings_open(self, value: bool) -> None:
-        """更新配置大厅打开标志。"""
-        self.dialog_coordinator.is_settings_open = bool(value)
-
-    @property
-    def _active_layout_editor(self) -> LayoutEditorDialog | None:
-        """返回当前打开的手动布局编辑器引用。"""
-        return self.dialog_coordinator.active_layout_editor
-
-    @_active_layout_editor.setter
-    def _active_layout_editor(self, value: LayoutEditorDialog | None) -> None:
-        """设置当前打开的手动布局编辑器引用。"""
-        self.dialog_coordinator.active_layout_editor = value
-
-    @property
-    def _active_auto_layout_dialog(self) -> AutoLayoutDialog | None:
-        """返回当前打开的自动布局对话框引用。"""
-        return self.dialog_coordinator.active_auto_layout_dialog
-
-    @_active_auto_layout_dialog.setter
-    def _active_auto_layout_dialog(self, value: AutoLayoutDialog | None) -> None:
-        """设置当前打开的自动布局对话框引用。"""
-        self.dialog_coordinator.active_auto_layout_dialog = value
-
     def on_settings_clicked(self) -> None:
-        """点击设置按钮时打开配置大厅；已有子编辑器打开时直接置前。"""
-        if self.dialog_coordinator.activate_active_editor():
-            return
+        """点击设置按钮时打开配置大厅，期间临时取消悬浮窗置顶。"""
         launcher = self._ensure_launcher()
         self._is_settings_open = True
         launcher.set_tracking_active(self._tracking_started)
@@ -289,26 +274,8 @@ class CardUI(QMainWindow):
 
     def _refresh_open_settings(self) -> None:
         """将已确认的运行设置同步到配置大厅。"""
-        if self._launcher is not None and is_widget_alive(self._launcher):
+        if self._launcher is not None and _is_widget_alive(self._launcher):
             self._launcher.refresh_from_settings()
-
-    def on_layout_editor_clicked(self, host_window: QWidget, layout_name: str | None = None) -> None:
-        """非模态打开手动布局编辑器，期间临时隐藏宿主窗口，关闭后恢复。
-
-        Args:
-            host_window: 发起编辑的宿主窗口。
-            layout_name: 点击编辑的手动布局名称；None 为新建。
-        """
-        self.dialog_coordinator.open_layout_editor(host_window, layout_name)
-
-    def on_auto_layout_clicked(self, host_window: QWidget, layout_name: str | None = None) -> None:
-        """非模态创建或编辑自动布局，期间临时隐藏宿主窗口，后端确认后保存。
-
-        Args:
-            host_window: 发起编辑的宿主窗口。
-            layout_name: 已有自动布局名称，None 为新建。
-        """
-        self.dialog_coordinator.open_auto_layout(host_window, layout_name)
 
     def submit_auto_layout(self, name: str, title: str) -> bool:
         """校验并提交新建或编辑的自动布局，待后端确认后原子保存。
@@ -462,8 +429,8 @@ class CardUI(QMainWindow):
 
     @Slot()
     def request_one_update(self) -> None:
-        """只有请求真正入队时才进入 busy 状态。"""
-        if self._busy or self.is_paused:
+        """只有请求真正入队时才进入 busy 状态；退出或暂停期间不派发。"""
+        if self._closing or self._busy or self.is_paused:
             return
         self._last_cycle_start = time.perf_counter()
         self._busy = self.worker.request_detect()
@@ -624,16 +591,22 @@ class CardUI(QMainWindow):
             setting=("device_choice", device),
         )
 
-    def on_model_changed(self, index: int) -> None:
+    def on_model_changed(self, selection: int | str) -> None:
         """模型切换成功后保存，并重置记牌显示。
 
         Args:
-            index: 模型目录列表下标。
+            selection: 模型名称或模型目录列表下标。
         """
         models = self.config_store.available_models()
-        if not 0 <= index < len(models):
-            return
-        name = models[index]
+        if isinstance(selection, str):
+            name = selection.strip()
+            if name not in models:
+                self._on_settings_error(f"所选模型「{name}」已不存在，请重新选择。")
+                return
+        else:
+            if not 0 <= selection < len(models):
+                return
+            name = models[selection]
         applied = self.settings_controller.apply(
             save=lambda: self.config_store.update_setting("yolo_model_name", name),
             request=lambda: self.worker.switch_model(name),
@@ -780,16 +753,6 @@ class CardUI(QMainWindow):
                     handle.setPosition(client_geometry.topLeft())
         self.central_widget.update()
 
-    def _reapply_topmost_if_enabled(self, host_window: QWidget) -> None:
-        """非配置会话期间按当前设置恢复置顶，不重复改变已有窗口尺寸。
-
-        Args:
-            host_window: 宿主窗口。
-        """
-        if self._is_settings_open:
-            return
-        self._apply_always_on_top_state(self.config.always_on_top, host_window)
-
     def _apply_panel_arrangement(self) -> None:
         """切换两区排列和单边分隔线方向，并按内容重新收拢尺寸。"""
         self._panel_arrangement = self.config.panel_arrangement
@@ -833,14 +796,11 @@ class CardUI(QMainWindow):
             self._screenshot_preview.reset_frame('检测方式已切换；关闭设置并继续检测后显示新的完整输入。')
 
     def _apply_screenshot_preference(self) -> None:
-        """按已保存偏好更新预览窗口，后端故障或退出不回滚预览偏好。"""
+        """按已保存偏好更新预览窗口并直接通知子进程开关传图，避免重复刷新配置大厅。"""
         self._preview_requested = self.config.show_current_screenshot
         self._apply_screenshot_preview_visibility()
         if self.worker.state in ("starting", "ready"):
-            self.settings_controller.apply(
-                save=lambda: None,
-                request=lambda: self.worker.update_settings({"SHOW_CURRENT_SCREENSHOT": self._preview_requested}),
-            )
+            self.worker.update_settings({"SHOW_CURRENT_SCREENSHOT": self._preview_requested})
 
     def _apply_screenshot_preview_visibility(self) -> None:
         """仅在已开始记牌且预览开关启用时显示截图预览窗口，否则隐藏。"""
@@ -980,8 +940,9 @@ class CardUI(QMainWindow):
                 handle.safeAreaMarginsChanged.connect(self._update_title_bar_safe_area)
                 handle.screenChanged.connect(self._schedule_title_bar_refresh)
                 self._safe_area_signal_connected = True
-            self._update_title_bar_safe_area(handle.safeAreaMargins())
-            clip_native_title_overlay(self)
+            caption_width = native_caption_button_width(self)
+            self._update_title_bar_safe_area(handle.safeAreaMargins(), caption_width=caption_width)
+            clip_native_title_overlay(self, caption_width=caption_width)
         self._fit_main_window(shrink=self._initial_size_pending)
         self._title_bar_update_timer.start(0)
 
@@ -1013,8 +974,9 @@ class CardUI(QMainWindow):
         """原生布局生效后更新避让、收拢首显高度并修正分数 DPI 最小尺寸取整。"""
         handle = self.windowHandle()
         if handle is not None:
-            self._update_title_bar_safe_area(handle.safeAreaMargins())
-            clip_native_title_overlay(self)
+            caption_width = native_caption_button_width(self)
+            self._update_title_bar_safe_area(handle.safeAreaMargins(), caption_width=caption_width)
+            clip_native_title_overlay(self, caption_width=caption_width)
         if self._initial_size_pending and self.isVisible():
             self._initial_size_pending = False
             self._fit_main_window()
@@ -1030,16 +992,18 @@ class CardUI(QMainWindow):
         """切换屏幕后按新的缩放比例重新设置标题层裁剪区域。"""
         self._title_bar_update_timer.start(0)
 
-    def _update_title_bar_safe_area(self, margins: QMargins) -> None:
+    def _update_title_bar_safe_area(self, margins: QMargins, *, caption_width: int | None = None) -> None:
         """按系统标题栏高度和安全边距对齐控件、避开系统按钮。
 
         Args:
             margins: Qt 报告的窗口安全区边距。
+            caption_width: 可选已查询好的系统按钮宽度，避免同帧重复查询 DWM。
         """
         title_height = self.style().pixelMetric(QStyle.PixelMetric.PM_TitleBarHeight, None, self)
         title_button = self.style().pixelMetric(QStyle.PixelMetric.PM_TitleBarButtonSize, None, self)
         self.title_bar.setFixedHeight(max(32, title_height, margins.top()))
-        native_width = max(native_caption_button_width(self), 144)
+        measured = native_caption_button_width(self) if caption_width is None else caption_width
+        native_width = max(measured, 144)
         right_inset = max(margins.right() + 8, native_width + 8, title_button * 3 + 12)
         self.title_bar.set_right_safe_area_inset(right_inset)
 
@@ -1063,7 +1027,7 @@ class CardUI(QMainWindow):
         self._preview_requested = self.config.show_current_screenshot
         self._apply_screenshot_preview_visibility()
         self._refresh_open_settings()
-        if self._launcher is not None and is_widget_alive(self._launcher) and self._launcher.isVisible():
+        if self._launcher is not None and _is_widget_alive(self._launcher) and self._launcher.isVisible():
             parent_widget: QWidget = self._launcher
         else:
             parent_widget = self
@@ -1080,7 +1044,7 @@ class CardUI(QMainWindow):
             self._status_error = ""
         self._apply_timing_visibility()
         self._refresh_title_status()
-        if self._launcher is not None and is_widget_alive(self._launcher):
+        if self._launcher is not None and _is_widget_alive(self._launcher):
             self._launcher.update_worker_status(self.worker.state, self.worker.is_loading_model)
 
     @Slot(str)
@@ -1104,7 +1068,7 @@ class CardUI(QMainWindow):
             if state in ("failed", "stopped"):
                 self._refresh_open_settings()
         self._refresh_title_status()
-        if self._launcher is not None and is_widget_alive(self._launcher):
+        if self._launcher is not None and _is_widget_alive(self._launcher):
             self._launcher.update_worker_status(self.worker.state, self.worker.is_loading_model)
 
     @Slot()
@@ -1161,12 +1125,12 @@ class CardUI(QMainWindow):
     def on_worker_finished(self) -> None:
         """一轮检测结束后解除 busy；若本轮耗时已达到检测间隔则立刻派发下一帧，避免空等整拍。"""
         self._busy = False
-        if self.worker.state == "ready" and not self.is_paused and self.timer.isActive():
+        if not self._closing and self.worker.state == "ready" and not self.is_paused and self.timer.isActive():
             elapsed_ms = (time.perf_counter() - self._last_cycle_start) * 1000
             interval_ms = max(1, int(self.detect_interval_sec * 1000))
             if elapsed_ms >= interval_ms:
                 self.timer.start(interval_ms)
-                QTimer.singleShot(0, self.request_one_update)
+                QTimer.singleShot(0, self, self.request_one_update)
 
     def closeEvent(self, event: QCloseEvent) -> None:
         """关闭主窗口时联动关闭配置大厅与编辑器；若编辑器有未保存修改且用户取消则拦截退出。
@@ -1174,15 +1138,12 @@ class CardUI(QMainWindow):
         Args:
             event: Qt 关闭事件。
         """
-        if self._launcher is not None and is_widget_alive(self._launcher):
+        if self._launcher is not None and _is_widget_alive(self._launcher):
             if not self._launcher.confirm_close_active_editor():
                 event.ignore()
                 return
-        if not self.dialog_coordinator.close_dialogs_for_exit():
-            event.ignore()
-            return
         self._closing = True
-        if self._launcher is not None and is_widget_alive(self._launcher):
+        if self._launcher is not None and _is_widget_alive(self._launcher):
             self._launcher.hide()
             self._launcher.deleteLater()
             self._launcher = None

@@ -13,6 +13,42 @@ from PySide6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QSizePolicy, QTo
 
 from ui.theme.icons import line_icon
 
+_WIN32_APIS: tuple[object, object, object] | None = None
+
+
+def _get_win32_apis() -> tuple[object, object, object]:
+    """惰性加载并缓存 dwmapi / user32 / gdi32 句柄与函数签名，避免每次 resize 重复解析。
+
+    Returns:
+        ``(dwmapi, user32, gdi32)`` 三元组。
+    """
+    global _WIN32_APIS
+    if _WIN32_APIS is not None:
+        return _WIN32_APIS
+    import ctypes
+    from ctypes import wintypes
+
+    dwm = ctypes.WinDLL('dwmapi')
+    dwm.DwmGetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
+    dwm.DwmGetWindowAttribute.restype = ctypes.c_long
+
+    user = ctypes.WinDLL('user32', use_last_error=True)
+    user.FindWindowExW.argtypes = [wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR]
+    user.FindWindowExW.restype = wintypes.HWND
+    user.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    user.GetWindowRect.restype = wintypes.BOOL
+    user.SetWindowRgn.argtypes = [wintypes.HWND, wintypes.HRGN, wintypes.BOOL]
+    user.SetWindowRgn.restype = ctypes.c_int
+
+    gdi = ctypes.WinDLL('gdi32', use_last_error=True)
+    gdi.CreateRectRgn.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]
+    gdi.CreateRectRgn.restype = wintypes.HRGN
+    gdi.DeleteObject.argtypes = [wintypes.HANDLE]
+    gdi.DeleteObject.restype = ctypes.c_bool
+
+    _WIN32_APIS = (dwm, user, gdi)
+    return _WIN32_APIS
+
 
 def native_caption_button_width(window: QWidget) -> int:
     """读取 Windows 原生窗口按钮总宽度，转换为 Qt 逻辑像素。
@@ -31,11 +67,9 @@ def native_caption_button_width(window: QWidget) -> int:
     from ctypes import wintypes
 
     try:
-        query = ctypes.WinDLL('dwmapi').DwmGetWindowAttribute
-        query.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
-        query.restype = ctypes.c_long
+        dwm, _, _ = _get_win32_apis()
         rectangle = wintypes.RECT()
-        result = query(int(window.winId()), 5, ctypes.byref(rectangle), ctypes.sizeof(rectangle))
+        result = dwm.DwmGetWindowAttribute(int(window.winId()), 5, ctypes.byref(rectangle), ctypes.sizeof(rectangle))
         if result < 0:
             return 0
         return max(0, math.ceil((rectangle.right - rectangle.left) / window.devicePixelRatioF()))
@@ -43,11 +77,12 @@ def native_caption_button_width(window: QWidget) -> int:
         return 0
 
 
-def clip_native_title_overlay(window: QWidget) -> bool:
+def clip_native_title_overlay(window: QWidget, *, caption_width: int | None = None) -> bool:
     """让 Qt 的 Windows 标题叠加层只显示右侧窗口控制按钮。
 
     Args:
         window: 已创建句柄的主窗口，仅处理它自己的 ``_q_titlebar`` 子窗口。
+        caption_width: 可选已查询好的系统按钮逻辑宽度，提供时避免同帧二次查询 DWM。
 
     Returns:
         成功设置显示区域时为 True，非 Windows 或尚无叠加层时为 False。
@@ -65,18 +100,7 @@ def clip_native_title_overlay(window: QWidget) -> bool:
     from ctypes import wintypes
 
     try:
-        user = ctypes.WinDLL('user32', use_last_error=True)
-        gdi = ctypes.WinDLL('gdi32', use_last_error=True)
-        user.FindWindowExW.argtypes = [wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR]
-        user.FindWindowExW.restype = wintypes.HWND
-        user.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
-        user.GetWindowRect.restype = wintypes.BOOL
-        user.SetWindowRgn.argtypes = [wintypes.HWND, wintypes.HRGN, wintypes.BOOL]
-        user.SetWindowRgn.restype = ctypes.c_int
-        gdi.CreateRectRgn.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int]
-        gdi.CreateRectRgn.restype = wintypes.HRGN
-        gdi.DeleteObject.argtypes = [wintypes.HANDLE]
-        gdi.DeleteObject.restype = wintypes.BOOL
+        _, user, gdi = _get_win32_apis()
         overlay = user.FindWindowExW(int(window.winId()), None, '_q_titlebar', None)
         if not overlay:
             return False
@@ -86,7 +110,8 @@ def clip_native_title_overlay(window: QWidget) -> bool:
         width, height = rectangle.right - rectangle.left, rectangle.bottom - rectangle.top
         if width <= 0 or height <= 0:
             return False
-        buttons = math.ceil((max(native_caption_button_width(window), 144) + 8) * window.devicePixelRatioF())
+        btn_width = native_caption_button_width(window) if caption_width is None else caption_width
+        buttons = math.ceil((max(btn_width, 144) + 8) * window.devicePixelRatioF())
         region = gdi.CreateRectRgn(max(0, width - buttons), 0, width, height)
         if not region:
             return False

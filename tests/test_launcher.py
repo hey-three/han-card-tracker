@@ -534,6 +534,42 @@ class LauncherTests(unittest.TestCase):
             with patch("ui.widgets.layout_workspace.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes):
                 ws.btn_back.click()
 
+    def test_floating_capture_hides_tracker_window_and_blocks_close_while_busy(self) -> None:
+        """进入边玩边采图时一并隐藏悬浮记牌器，采图执行中拦截关闭，完成后原样恢复。"""
+        self.window.enter_tracking_mode()
+        self.window.on_settings_clicked()
+        self.assertTrue(self.window.isVisible())
+        self.assertTrue(self.launcher.isVisible())
+        ws = self.launcher.layout_workspace
+
+        with patch.object(ws, "_window_titles_provider", return_value=["欢乐斗地主"]):
+            self.launcher.btn_new_layout.click()
+            ws.combo_manual_window.setCurrentText("欢乐斗地主")
+            ws.btn_floating_capture.click()
+
+            self.assertTrue(self.window.isHidden())
+            self.assertTrue(self.launcher.isHidden())
+            bar = ws._floating_bar
+            assert bar is not None
+            self.assertTrue(bar.isVisible())
+
+            # 采图避让执行期间拦截关闭/Esc，防止宿主抢先弹出挡住画面
+            bar.set_busy(True)
+            self.assertFalse(bar.close())
+            self.assertTrue(ws.is_floating_capturing)
+            bar.set_busy(False)
+
+            bar.btn_done.click()
+            self.assertFalse(ws.is_floating_capturing)
+            self.assertTrue(self.window.isVisible())
+            self.assertTrue(self.launcher.isVisible())
+
+    def test_layout_cards_skip_rebuild_when_unrelated_setting_changes(self) -> None:
+        """切换与布局无关的开关时，首页布局卡片实例被复用而不销毁重建。"""
+        first_card = self.launcher.layout_cards_layout.itemAt(0).widget()
+        self.launcher.switch_timing.setChecked(not self.store.current.show_timing)
+        self.assertIs(self.launcher.layout_cards_layout.itemAt(0).widget(), first_card)
+
 
 if __name__ == "__main__":
     unittest.main()

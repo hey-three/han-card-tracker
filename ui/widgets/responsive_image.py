@@ -3,8 +3,8 @@
 
 from __future__ import annotations
 
-from PySide6.QtCore import QEvent, QRect, QSize, Qt
-from PySide6.QtGui import QPainter, QPixmap, QResizeEvent, QShowEvent
+from PySide6.QtCore import QEvent, QSize, Qt
+from PySide6.QtGui import QPixmap, QResizeEvent, QShowEvent
 from PySide6.QtWidgets import QLabel, QSizePolicy, QWidget
 
 
@@ -32,6 +32,8 @@ class ResponsiveImageLabel(QLabel):
         super().__init__(parent)
         self._source_pixmap = QPixmap(pixmap)
         self._source_pixmap.setDevicePixelRatio(1.0)
+        self._hidpi_pixmap = QPixmap()
+        self._cached_render_key: tuple[int, int, float] | None = None
         self.setMinimumSize(1, 1)
         self.setAlignment(Qt.AlignmentFlag.AlignCenter)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
@@ -65,35 +67,17 @@ class ResponsiveImageLabel(QLabel):
         if event.type() == QEvent.Type.DevicePixelRatioChange:
             self._refresh_pixmap()
 
-    def paintEvent(self, event) -> None:
-        """直接使用原始高分辨率图片在目标区域高质量等比绘制，避免高 DPI 二次模糊。
-
-        Args:
-            event: Qt 传入的绘制事件。
-        """
-        if self._source_pixmap.isNull():
-            super().paintEvent(event)
-            return
-        rect = self.contentsRect()
-        if rect.width() <= 0 or rect.height() <= 0:
-            return
-        fitted = self._source_pixmap.size().scaled(rect.size(), Qt.AspectRatioMode.KeepAspectRatio)
-        x = rect.x() + (rect.width() - fitted.width()) // 2
-        y = rect.y() + (rect.height() - fitted.height()) // 2
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-        painter.drawPixmap(QRect(x, y, fitted.width(), fitted.height()), self._source_pixmap)
-        painter.end()
-
     def _refresh_pixmap(self) -> None:
-        """同步逻辑尺寸缓存图并触发高清重绘。"""
+        """按物理像素等比缓存一次高清图并交由 QLabel 原生居中绘制，避免每次重绘二次缩放。"""
         if self._source_pixmap.isNull():
             return
         target_size = self.contentsRect().size()
         if target_size.width() <= 0 or target_size.height() <= 0:
             return
         dpr = max(1.0, float(self.devicePixelRatioF()))
+        render_key = (target_size.width(), target_size.height(), dpr)
+        if render_key == self._cached_render_key and not self._hidpi_pixmap.isNull():
+            return
         physical_size = QSize(
             max(1, round(target_size.width() * dpr)),
             max(1, round(target_size.height() * dpr)),
@@ -105,5 +89,5 @@ class ResponsiveImageLabel(QLabel):
         )
         scaled.setDevicePixelRatio(dpr)
         self._hidpi_pixmap = scaled
+        self._cached_render_key = render_key
         self.setPixmap(scaled)
-        self.update()

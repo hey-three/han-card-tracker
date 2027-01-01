@@ -60,6 +60,7 @@ class FloatingCaptureBar(QWidget):
         self._drag_offset: QPoint | None = None
         self._first_show = True
         self._emitting_finish = False
+        self._busy = False
 
         self.setObjectName("FloatingCaptureBar")
         self.setWindowTitle("Han记牌器 · 边玩边采图")
@@ -230,13 +231,14 @@ class FloatingCaptureBar(QWidget):
         self._flash_timer.start(1600)
 
     def set_busy(self, busy: bool) -> None:
-        """采图执行期间短暂禁用按钮防连点。"""
+        """采图执行期间短暂禁用按钮并拦截退出，防止避让中途弹窗遮挡画面。"""
+        self._busy = bool(busy)
         self.btn_snap.setEnabled(not busy)
         self.btn_done.setEnabled(not busy)
 
     def _finish(self) -> None:
         """通知宿主结束采图并返回配置中心。"""
-        if self._emitting_finish:
+        if self._busy or self._emitting_finish:
             return
         self._emitting_finish = True
         self._flash_timer.stop()
@@ -279,14 +281,18 @@ class FloatingCaptureBar(QWidget):
         super().mouseReleaseEvent(event)
 
     def keyPressEvent(self, event: QKeyEvent) -> None:
-        """按 Esc 快捷结束采图并返回配置中心。"""
+        """按 Esc 快捷结束采图并返回配置中心（采图执行中忽略）。"""
         if event.key() == Qt.Key.Key_Escape:
-            self._finish()
+            if not self._busy:
+                self._finish()
             event.accept()
             return
         super().keyPressEvent(event)
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        """关闭悬浮条时确保触发返回流程，防止配置中心滞留隐藏。"""
+        """关闭悬浮条时确保触发返回流程，采图执行中拦截关闭防止宿主抢先弹出。"""
+        if self._busy:
+            event.ignore()
+            return
         self._finish()
         event.accept()

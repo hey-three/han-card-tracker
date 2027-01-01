@@ -112,6 +112,10 @@ class LauncherWindow(QWidget):
         self._tracking_active = False
         self._layout_filter = 0  # 0 全部, 1 手动框选, 2 自动布局
         self._nav_buttons: list[SidebarNavButton] = []
+        self._last_layout_cards_signature: object = None
+        self._copy_qq_timer = QTimer(self)
+        self._copy_qq_timer.setSingleShot(True)
+        self._copy_qq_timer.timeout.connect(self._reset_copy_qq_label)
 
         self.setObjectName("LauncherWindow")
         self.setWindowTitle(f"Han 记牌器 {APP_VERSION_TAG} · 配置中心")
@@ -445,10 +449,13 @@ class LauncherWindow(QWidget):
             self.seg_general_trigger,
         )
 
-        self.combo_model = FluentComboBox(infer_card)
+        self.combo_model = FluentComboBox(
+            infer_card,
+            on_before_popup=self._refresh_model_combo,
+        )
         self.combo_model.setFixedWidth(132)
         self.combo_model.addItems(self._config_store.available_models())
-        self.combo_model.currentIndexChanged.connect(self._owner.on_model_changed)
+        self.combo_model.currentIndexChanged.connect(self._on_model_combo_changed)
         infer_card.add_setting_row(
             "YOLO 模型",
             "选择 yolo/weights/ 下的模型目录，更强模型准确率更高但耗时略增",
@@ -744,12 +751,51 @@ class LauncherWindow(QWidget):
         return page
 
     def _copy_qq_group(self) -> None:
-        """一键复制 QQ 交流群号并提供短暂成功提示。"""
+        """一键复制 QQ 交流群号并提供短暂成功提示（使用随窗口销毁的子定时器）。"""
         clipboard = QApplication.clipboard()
         if clipboard is not None:
             clipboard.setText("1140626900")
         self.btn_copy_qq.setText(" 已复制 ✓")
-        QTimer.singleShot(1800, lambda: self.btn_copy_qq.setText(" 复制群号"))
+        self._copy_qq_timer.start(1800)
+
+    def _reset_copy_qq_label(self) -> None:
+        """恢复复制群号按钮的默认文字。"""
+        if hasattr(self, "btn_copy_qq"):
+            self.btn_copy_qq.setText(" 复制群号")
+
+    def _refresh_model_combo(self) -> None:
+        """展开模型下拉框前实时扫描权重目录，避免运行期增删模型导致下标错位。"""
+        models = self._config_store.available_models()
+        displayed = str(
+            self._owner.settings_controller.value_for_display(
+                "yolo_model_name",
+                self._config.yolo_model_name,
+            )
+            or ""
+        )
+        current_items = [self.combo_model.itemText(i) for i in range(self.combo_model.count())]
+        if current_items != models:
+            self.combo_model.blockSignals(True)
+            try:
+                self.combo_model.clear()
+                self.combo_model.addItems(models)
+                idx = self.combo_model.findText(displayed)
+                if idx >= 0:
+                    self.combo_model.setCurrentIndex(idx)
+            finally:
+                self.combo_model.blockSignals(False)
+
+    def _on_model_combo_changed(self, index: int) -> None:
+        """按当前下拉项的实际模型名称提交切换，杜绝磁盘列表变化引发的错选。
+
+        Args:
+            index: 下拉框选中下标。
+        """
+        if index < 0 or index >= self.combo_model.count():
+            return
+        model_name = self.combo_model.itemText(index).strip()
+        if model_name:
+            self._owner.on_model_changed(model_name)
 
     def _apply_theme(self) -> None:
         """按当前系统明暗主题更新样式表、品牌徽章与所有矢量图标颜色。"""
@@ -800,21 +846,30 @@ class LauncherWindow(QWidget):
         self._rebuild_layout_cards()
 
     def _rebuild_layout_cards(self, selected_name: str | None = None) -> None:
-        """根据当前已保存布局与筛选条件重建首页卡片列表。
+        """根据当前已保存布局与筛选条件按需重建首页卡片列表；签名未变时跳过重建。
 
         Args:
             selected_name: 可选高亮布局名称；省略时优先采用最新在途切换目标。
         """
+        active_name = selected_name or self._owner.displayed_layout_name
+        usable = self._config_store.has_usable_layout()
+        current_is_placeholder = active_name == PLACEHOLDER_LAYOUT_NAME
+        self.onboarding_banner.setVisible((not usable) or current_is_placeholder)
+
+        layout_snapshot = tuple(
+            (name, "auto" if cfg.get("mode") == "auto" else "manual", str(cfg.get("window_title", "")))
+            for name, cfg in self._config.window_layouts.items()
+        )
+        signature = (self._layout_filter, active_name, self._tokens.is_dark, layout_snapshot)
+        if signature == self._last_layout_cards_signature:
+            return
+        self._last_layout_cards_signature = signature
+
         while self.layout_cards_layout.count():
             item = self.layout_cards_layout.takeAt(0)
             widget = item.widget()
             if widget is not None:
                 widget.deleteLater()
-
-        active_name = selected_name or self._owner.displayed_layout_name
-        usable = self._config_store.has_usable_layout()
-        current_is_placeholder = active_name == PLACEHOLDER_LAYOUT_NAME
-        self.onboarding_banner.setVisible((not usable) or current_is_placeholder)
 
         entries: list[tuple[str, dict]] = []
         for name, cfg in self._config.window_layouts.items():
@@ -869,10 +924,8 @@ class LauncherWindow(QWidget):
             layout_name: 待编辑布局名称。
         """
         cfg = self._config.window_layouts.get(layout_name, {})
-        if cfg.get("mode") == "auto":
-            self._open_auto_editor(layout_name)
-        else:
-            self._open_manual_editor(layout_name)
+        mode = "auto" if cfg.get("mode") == "auto" else "manual"
+        self.open_layout_workspace(mode, layout_name)
 
     def _on_layout_card_delete(self, layout_name: str) -> None:
         """确认后删除指定布局。
@@ -949,22 +1002,6 @@ class LauncherWindow(QWidget):
         self.root_stack.setCurrentIndex(0)
         self._owner.submit_auto_layout(name, window_title)
         self.refresh_layout_list()
-
-    def _open_manual_editor(self, layout_name: str | None) -> None:
-        """在配置中心内打开手动框选编辑页。
-
-        Args:
-            layout_name: 已有布局名，``None`` 为新建。
-        """
-        self.open_layout_workspace("manual", layout_name)
-
-    def _open_auto_editor(self, layout_name: str | None) -> None:
-        """在配置中心内打开自动布局编辑页。
-
-        Args:
-            layout_name: 已有自动布局名，``None`` 为新建。
-        """
-        self.open_layout_workspace("auto", layout_name)
 
     def _on_diag_disk_edited(self) -> None:
         """提交编辑后的诊断磁盘上限。"""
@@ -1065,6 +1102,7 @@ class LauncherWindow(QWidget):
         )
 
         model_name = str(sc.value_for_display("yolo_model_name", cfg.yolo_model_name) or "")
+        self._refresh_model_combo()
         self._set_combo_safely(self.combo_model, self.combo_model.findText(model_name))
         self._set_combo_safely(
             self.combo_confidence,
@@ -1109,11 +1147,6 @@ class LauncherWindow(QWidget):
             float(sc.value_for_display("diagnostic_disk_gib", cfg.diagnostic_disk_gib))
         )
         self.update_worker_status(owner.worker.state, owner.worker.is_loading_model)
-
-    @property
-    def _config(self) -> AppConfig:
-        """返回配置管家中的最新不可变配置快照。"""
-        return self._config_store.current
 
     @staticmethod
     def _set_combo_safely(combo: QComboBox, index: int) -> None:

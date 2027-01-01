@@ -172,19 +172,23 @@ class CardBoardPanel:
         for card in self.card_order:
             v = remain_cards.get(card, 0)
             prev_v = self._last_count_values.get(card)
+            depleted = v <= 0
+            prev_depleted = self._last_depleted_values.get(card)
+            name_style_dirty = prev_depleted != depleted
+            count_style_dirty = name_style_dirty or (prev_v is None) or ((v == 4) != (prev_v == 4))
+
             if prev_v != v:
                 self.count_labels[card].setText(str(v))
                 self.count_labels[card].setProperty("count", str(v))
-            depleted = v <= 0
-            prev_depleted = self._last_depleted_values.get(card)
-            if prev_depleted != depleted:
+            if name_style_dirty:
                 self.name_labels[card].setProperty("depleted", depleted)
                 self.count_labels[card].setProperty("depleted", depleted)
             self._last_count_values[card] = v
             self._last_depleted_values[card] = depleted
-            if prev_v != v or prev_depleted != depleted:
+            if name_style_dirty:
                 self.name_labels[card].style().unpolish(self.name_labels[card])
                 self.name_labels[card].style().polish(self.name_labels[card])
+            if count_style_dirty:
                 self.count_labels[card].style().unpolish(self.count_labels[card])
                 self.count_labels[card].style().polish(self.count_labels[card])
 

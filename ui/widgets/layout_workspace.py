@@ -29,8 +29,8 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+import shiboken6
 
-from config import settings
 from config.app_config import ConfigStore
 from ui.controllers.capture_hide import AppWindowCaptureHider
 from ui.theme.icons import line_icon
@@ -174,6 +174,7 @@ class LayoutEditorWorkspace(QWidget):
         self._window_hider: AppWindowCaptureHider | None = None
         self._floating_bar: FloatingCaptureBar | None = None
         self._floating_host: QWidget | None = None
+        self._floating_hidden_windows: list[QWidget] = []
         self._floating_target_title: str = ""
 
         self._fit_timer = QTimer(self)
@@ -283,6 +284,19 @@ class LayoutEditorWorkspace(QWidget):
 
         root.addWidget(self.footer_frame)
 
+    @staticmethod
+    def _configure_window_combo(combo: FluentComboBox) -> None:
+        """限制窗口下拉弹层最大宽度并启用末尾省略，防止超长网页标题撑宽全屏。
+
+        Args:
+            combo: 目标窗口下拉框控件。
+        """
+        view = combo.view()
+        if view is not None:
+            view.setMaximumWidth(460)
+            view.setTextElideMode(Qt.TextElideMode.ElideRight)
+            view.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+
     def _build_manual_body(self) -> QWidget:
         """构建手动框选工作台：单行紧凑工具栏 + 75%/25% 画布与五色块清单。"""
         page = QWidget(self)
@@ -323,6 +337,7 @@ class LayoutEditorWorkspace(QWidget):
         self.combo_manual_window.setSizeAdjustPolicy(
             FluentComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
         )
+        self._configure_window_combo(self.combo_manual_window)
         self.combo_manual_window.activated.connect(self._on_manual_window_activated)
         self.combo_manual_window.currentTextChanged.connect(self._on_manual_target_changed)
         bar.addWidget(self.combo_manual_window, 1)
@@ -524,6 +539,7 @@ class LayoutEditorWorkspace(QWidget):
         self.combo_auto_window.setSizeAdjustPolicy(
             FluentComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
         )
+        self._configure_window_combo(self.combo_auto_window)
         self.combo_auto_window.currentIndexChanged.connect(self._on_auto_window_changed)
         win_group.addWidget(self.combo_auto_window)
         col.addLayout(win_group)
@@ -660,7 +676,7 @@ class LayoutEditorWorkspace(QWidget):
             t for t in titles if t and not t.startswith("Han记牌器") and t not in own_titles
         ))
 
-    def _reload_manual_window_titles(self, _checked: bool = False, *, preserve_current: bool = True) -> None:
+    def _reload_manual_window_titles(self, *, preserve_current: bool = True) -> None:
         """刷新手动框选的目标窗口列表；未选择时保持留空不默认选中。"""
         current = self.combo_manual_window.currentText() if preserve_current else ""
         try:
@@ -684,7 +700,7 @@ class LayoutEditorWorkspace(QWidget):
             self.combo_manual_window.blockSignals(False)
         self.combo_manual_window.setToolTip(self.combo_manual_window.currentText())
 
-    def _reload_auto_window_titles(self, _checked: bool = False, *, preserve_current: bool = True) -> None:
+    def _reload_auto_window_titles(self, *, preserve_current: bool = True) -> None:
         """刷新自动布局的目标窗口列表；未选择时保持留空不默认选中。"""
         current = self.combo_auto_window.currentText() if preserve_current else ""
         try:
@@ -758,7 +774,11 @@ class LayoutEditorWorkspace(QWidget):
         window_title = self.combo_manual_window.currentText().strip()
         if not window_title:
             return
-        if self._editing_layout_name is None or window_title != self._captured_window_title:
+        if (
+            self._editing_layout_name is None
+            or self._captured_image is None
+            or window_title != self._captured_window_title
+        ):
             self._capture_window()
 
     def _on_manual_target_changed(self, title: str) -> None:
@@ -822,8 +842,10 @@ class LayoutEditorWorkspace(QWidget):
         """
         limit = max(1, int(self._config_store.current.layout_reference_limit))
         overwritten = False
-        if self._captured_image is not None and self._captured_window_title == window_title:
-            self._sync_draft_from_canvas()
+        same_window = self._captured_window_title == window_title
+        if same_window and (self._captured_image is not None or self._draft_normalized):
+            if self._captured_image is not None:
+                self._sync_draft_from_canvas()
             overwritten = len(self._reference_images) >= limit
             images = [*self._reference_images, image][-limit:]
             normalized = dict(self._draft_normalized)
@@ -844,7 +866,7 @@ class LayoutEditorWorkspace(QWidget):
         return overwritten
 
     def start_floating_capture(self) -> None:
-        """隐藏配置中心并弹出迷你置顶悬浮条，支持边打牌边一键采集多张实战参考图。"""
+        """临时隐藏配置中心及悬浮记牌器等本程序全部其他窗口，仅留迷你置顶悬浮条供边玩边采图。"""
         if self._capturing or self._floating_bar is not None:
             return
         window_title = self.combo_manual_window.currentText().strip()
@@ -867,8 +889,25 @@ class LayoutEditorWorkspace(QWidget):
         self._floating_target_title = window_title
         host = self.window()
         self._floating_host = host
-        if host is not None and host is not self and host.isVisible():
+        hidden_windows: list[QWidget] = []
+        skip_types = (Qt.WindowType.ToolTip, Qt.WindowType.Popup, Qt.WindowType.SplashScreen)
+        app = QApplication.instance()
+        if isinstance(app, QApplication):
+            for widget in app.topLevelWidgets():
+                if (
+                    widget is None
+                    or widget is bar
+                    or not shiboken6.isValid(widget)
+                    or not widget.isVisible()
+                    or widget.windowType() in skip_types
+                ):
+                    continue
+                hidden_windows.append(widget)
+                widget.hide()
+        elif host is not None and host is not self and host.isVisible():
+            hidden_windows.append(host)
             host.hide()
+        self._floating_hidden_windows = hidden_windows
         bar.show()
         bar.raise_()
 
@@ -903,23 +942,29 @@ class LayoutEditorWorkspace(QWidget):
         bar.show_capture_success(len(self._reference_images), limit, overwritten=overwritten)
 
     def stop_floating_capture(self, *, restore_host: bool = True) -> None:
-        """关闭迷你悬浮采图条，按需恢复配置中心窗口并自适应刷新画布。
+        """关闭迷你悬浮采图条，按需恢复采图前隐藏的窗口并自适应刷新画布。
 
         Args:
-            restore_host: 为 True 时重新显示并激活宿主配置中心窗口。
+            restore_host: 为 True 时重新显示采图前隐藏的窗口，并将配置中心置前激活。
         """
         bar = self._floating_bar
         host = self._floating_host
+        hidden_windows = self._floating_hidden_windows
         self._floating_bar = None
         self._floating_host = None
+        self._floating_hidden_windows = []
         self._floating_target_title = ""
         if bar is not None:
             bar.hide()
             bar.deleteLater()
-        if restore_host and host is not None and host is not self:
-            host.show()
-            host.raise_()
-            host.activateWindow()
+        if restore_host:
+            for widget in hidden_windows:
+                if widget is not host and shiboken6.isValid(widget):
+                    widget.show()
+            if host is not None and host is not self and shiboken6.isValid(host):
+                host.show()
+                host.raise_()
+                host.activateWindow()
         if self._captured_image is not None:
             self._fit_timer.start(0)
         self._sync_region_ui()

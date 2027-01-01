@@ -439,7 +439,7 @@ class LayoutPresetCard(QFrame):
         info_col.addLayout(top_line)
 
         subtitle_text = (
-            "尚未绑定真实游戏窗口，请点击上方「新建手动布局」或「新建自动布局」"
+            "尚未绑定真实游戏窗口，请点击右上角「+ 新建布局」完成配置"
             if is_placeholder
             else f"目标窗口：{window_title or '未设置'}"
         )

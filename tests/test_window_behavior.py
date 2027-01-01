@@ -25,7 +25,7 @@ from config import settings
 from config.app_config import AppConfig
 from config.store import read_config
 from core.inference_process import InferenceWorker
-from ui.dialogs.layout_editor_dialog import LayoutEditorDialog
+from ui.controllers.capture_hide import AppWindowCaptureHider
 from ui.theme.styles import COMPACT_WINDOW_WIDTH
 from ui.theme.tokens import LIGHT_TOKENS
 from ui.widgets.fluent_controls import LayoutPresetCard
@@ -120,18 +120,21 @@ class WindowBehaviorTests(unittest.TestCase):
         QTest.mouseClick(card, Qt.MouseButton.LeftButton, pos=card.rect().center())
         self.assertEqual(selected, ["测试布局乙"])
 
-    def make_editor(self) -> LayoutEditorDialog:
-        """创建真实编辑器，不枚举用户正在使用的窗口。
+    def make_workspace_launcher(self) -> LauncherWindow:
+        """创建并打开处于页内手动编辑模式的配置大厅，不枚举真实用户窗口。
 
         Returns:
-            自动清理的布局编辑器。
+            自动清理的 ``LauncherWindow`` 实例。
         """
-        with patch("ui.dialogs.layout_editor_dialog.list_visible_window_titles", return_value=["Test Game"]):
-            editor = LayoutEditorDialog(self.window, config_store=self.store)
-        editor.show()
+        launcher = LauncherWindow(self.window, config_store=self.store)
+        self.window.attach_launcher(launcher)
+        launcher.layout_workspace._window_titles_provider = lambda: ["Test Game"]
+        launcher.open_layout_workspace("manual", None)
+        launcher.layout_workspace.combo_manual_window.setCurrentText("Test Game")
+        launcher.show()
         self.settle_events()
-        self.addCleanup(editor.close)
-        return editor
+        self.addCleanup(launcher.deleteLater)
+        return launcher
 
     def test_disk_quota_waits_for_backend_ack_and_reopens_with_saved_value(self) -> None:
         """后端拒绝不保存，确认后重新打开配置大厅显示选中的磁盘额度。"""
@@ -432,41 +435,47 @@ class WindowBehaviorTests(unittest.TestCase):
 
     def test_screenshot_restore_preserves_positions_sizes_and_flags(self) -> None:
         """重复截图恢复时使用相同坐标单位，窗口尺寸、置顶和字体区域不变。"""
-        editor = self.make_editor()
-        windows = (self.window, editor)
+        launcher = self.make_workspace_launcher()
+        hider = AppWindowCaptureHider(launcher)
+        windows = (self.window, launcher)
         before = [(w.pos(), w.size(), w.windowFlags()) for w in windows]
-        with patch.object(editor, "_wait_for_desktop_to_settle"):
-            for _ in range(3):
-                editor._send_app_windows_to_bottom()
-                editor._restore_app_windows_after_capture()
-                self.settle_events()
-                self.assertEqual([(w.pos(), w.size(), w.windowFlags()) for w in windows], before)
+        for _ in range(3):
+            hider.hide_for_capture(wait_fn=lambda: None)
+            hider.restore()
+            self.settle_events()
+            self.assertEqual([(w.pos(), w.size(), w.windowFlags()) for w in windows], before)
         for label in self.window.count_labels.values():
             self.assertTrue(label.isVisible())
             self.assertGreaterEqual(label.height(), label.minimumSizeHint().height())
 
     def test_capture_error_restores_windows_and_allows_retry(self) -> None:
         """截图抛异常后恢复所有窗口并重新启用按钮。"""
-        editor = self.make_editor()
+        launcher = self.make_workspace_launcher()
+        ws = launcher.layout_workspace
         before = self.window.geometry()
-        with patch.object(editor, "_wait_for_desktop_to_settle"), patch(
-            "ui.dialogs.layout_editor_dialog.capture_window_by_title", side_effect=RuntimeError("capture failed"),
-        ), patch("ui.dialogs.layout_editor_dialog.QMessageBox.warning") as warning:
-            editor._capture_window()
+        with patch("ui.controllers.capture_hide.AppWindowCaptureHider.wait_for_desktop_to_settle"), patch(
+            "ui.widgets.layout_workspace.capture_window_by_title", side_effect=RuntimeError("capture failed"),
+        ), patch("ui.widgets.layout_workspace.QMessageBox.warning") as warning:
+            ws._capture_window()
         self.assertEqual(self.window.geometry(), before)
-        self.assertFalse(editor._capturing)
-        self.assertFalse(editor._windows_pushed_back)
-        self.assertTrue(editor.btn_capture.isEnabled())
+        self.assertFalse(ws._capturing)
+        self.assertFalse(ws._ensure_hider().pushed_back)
+        self.assertTrue(ws.btn_capture.isEnabled())
         warning.assert_called_once()
 
     def test_capture_cannot_reenter_while_processing_events(self) -> None:
         """截图等待桌面刷新时的重复点击不会覆盖恢复快照。"""
-        editor = self.make_editor()
+        launcher = self.make_workspace_launcher()
+        ws = launcher.layout_workspace
         before = self.window.geometry()
-        with patch.object(editor, "_wait_for_desktop_to_settle", side_effect=editor._capture_window), patch(
-            "ui.dialogs.layout_editor_dialog.capture_window_by_title", return_value=Image.new("RGB", (640, 360)),
+        with patch(
+            "ui.controllers.capture_hide.AppWindowCaptureHider.wait_for_desktop_to_settle",
+            side_effect=ws._capture_window,
+        ), patch(
+            "ui.widgets.layout_workspace.capture_window_by_title",
+            return_value=Image.new("RGB", (640, 360)),
         ) as capture:
-            editor._capture_window()
+            ws._capture_window()
         capture.assert_called_once()
         self.assertEqual(self.window.geometry(), before)
 
@@ -541,30 +550,27 @@ class WindowBehaviorTests(unittest.TestCase):
         self.assertFalse(bool(preview.windowFlags() & Qt.WindowType.WindowStaysOnTopHint))
 
     def test_closing_main_window_closes_launcher_and_guards_dirty_layout_editor(self) -> None:
-        """开着配置大厅和布局编辑器时关闭主窗口，若编辑器有未保存草稿先拦截确认。"""
+        """开着配置大厅页内布局工作台时关闭主窗口，若有未保存草稿先拦截确认。"""
         self.window.on_settings_clicked()
         self.settle_events()
         launcher = self.window._launcher
         assert launcher is not None
 
-        with patch("ui.dialogs.layout_editor_dialog.list_visible_window_titles", return_value=["Game"]):
-            self.window.on_layout_editor_clicked(launcher)
+        with patch.object(launcher.layout_workspace, "_window_titles_provider", return_value=["Game"]):
+            launcher.open_layout_workspace("manual", None)
         self.settle_events()
-        editor = self.window._active_layout_editor
-        assert editor is not None
-        self.assertTrue(launcher.isHidden())
+        self.assertTrue(launcher.is_editing_layout)
 
-        editor._dirty = True
-        with patch("ui.dialogs.layout_editor_dialog.QMessageBox.question", return_value=QMessageBox.StandardButton.No):
+        launcher.layout_workspace._dirty = True
+        with patch("ui.widgets.layout_workspace.QMessageBox.question", return_value=QMessageBox.StandardButton.No):
             self.assertFalse(self.window.close())
         self.assertFalse(self.window._closing)
-        self.assertTrue(editor.isVisible())
+        self.assertTrue(launcher.is_editing_layout)
 
-        with patch("ui.dialogs.layout_editor_dialog.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes):
+        with patch("ui.widgets.layout_workspace.QMessageBox.question", return_value=QMessageBox.StandardButton.Yes):
             self.assertTrue(self.window.close())
         self.settle_events()
         self.assertTrue(self.window._closing)
-        self.assertIsNone(self.window._active_layout_editor)
         self.assertIsNone(self.window._launcher)
 
 

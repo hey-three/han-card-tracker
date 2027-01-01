@@ -9,7 +9,7 @@ from __future__ import annotations
 from PIL import Image
 from PIL.ImageQt import ImageQt
 from PySide6.QtCore import QPoint, QSize, Qt, Signal
-from PySide6.QtGui import QMouseEvent, QPainter, QPen, QPixmap
+from PySide6.QtGui import QMouseEvent, QPainter, QPaintEvent, QPen, QPixmap
 from PySide6.QtWidgets import QLabel, QWidget
 
 from utils.layout_editor.coord import REGION_KEYS, sanitize_pixel_rect
@@ -36,6 +36,7 @@ class RectCanvas(QLabel):
         """
         super().__init__(parent)
         self._base_pixmap: QPixmap | None = None
+        self._scaled_pixmap: QPixmap | None = None
         self._display_scale = 1.0
         self._active_key = REGION_KEYS[0]
         self._rects: dict[str, tuple[int, int, int, int]] = {}
@@ -63,15 +64,17 @@ class RectCanvas(QLabel):
             key: 牌区键名。
         """
         self._active_key = key
-        self._render()
+        self.update()
 
     def clear_image(self) -> None:
         """清空当前画布图像与框选矩形，用于删除最后一张参考图后复位画布。"""
         self._base_pixmap = None
+        self._scaled_pixmap = None
         self._rects.clear()
         self._drawing = False
         self.clear()
         self.setFixedSize(0, 0)
+        self.update()
 
     def set_pixmap_from_pil(self, pil_image: Image.Image, viewport_size: QSize | None = None) -> None:
         """载入原图并按已有视口缩放，不让大图先撑大编辑器。
@@ -86,7 +89,7 @@ class RectCanvas(QLabel):
             self.fit_to_viewport(viewport_size.width(), viewport_size.height())
         else:
             self._apply_scale(1.0)
-            self._render()
+            self.update()
 
     def fit_to_viewport(self, viewport_width: int, viewport_height: int) -> None:
         """将当前图片按给定视口等比例缩放并重绘。
@@ -105,20 +108,29 @@ class RectCanvas(QLabel):
         view_h = max(1, int(viewport_height) - 8)
         scale = min(1.0, view_w / float(img_w), view_h / float(img_h))
         self._apply_scale(scale)
-        self._render()
+        self.update()
 
     def _apply_scale(self, scale: float) -> None:
-        """按目标比例调整画布固定逻辑尺寸。
+        """按目标比例调整画布固定逻辑尺寸并缓存缩放底图，避免拖拽期重复整图缩放。
 
         Args:
             scale: 0.01～1.0 的缩放系数。
         """
         if not self._base_pixmap:
+            self._scaled_pixmap = None
             return
         self._display_scale = max(0.01, min(1.0, float(scale)))
         target_w = max(1, int(self._base_pixmap.width() * self._display_scale))
         target_h = max(1, int(self._base_pixmap.height() * self._display_scale))
         self.setFixedSize(target_w, target_h)
+        if self._display_scale < 0.999:
+            self._scaled_pixmap = self._base_pixmap.scaled(
+                target_w, target_h,
+                Qt.AspectRatioMode.KeepAspectRatio,
+                Qt.TransformationMode.SmoothTransformation,
+            )
+        else:
+            self._scaled_pixmap = self._base_pixmap
 
     def _widget_point_to_image_point(self, point: QPoint) -> QPoint:
         """按实际显示尺寸映射坐标，右下边界允许到 ``width/height``。
@@ -140,7 +152,7 @@ class RectCanvas(QLabel):
     def clear_rects(self) -> None:
         """清空所有已框选区域并重绘。"""
         self._rects = {}
-        self._render()
+        self.update()
 
     def set_rects(self, rects: dict[str, tuple[int, int, int, int]]) -> None:
         """批量设置牌区像素矩形并重绘。
@@ -149,7 +161,7 @@ class RectCanvas(QLabel):
             rects: 牌区键到 ``(x1, y1, x2, y2)`` 像素矩形的映射。
         """
         self._rects = dict(rects)
-        self._render()
+        self.update()
 
     def get_rects(self) -> dict[str, tuple[int, int, int, int]]:
         """返回当前已框选牌区矩形的浅拷贝。"""
@@ -166,7 +178,7 @@ class RectCanvas(QLabel):
         self._drawing = True
         self._start = self._widget_point_to_image_point(event.position().toPoint())
         self._current = self._start
-        self._render()
+        self.update()
 
     def mouseMoveEvent(self, event: QMouseEvent) -> None:
         """拖拽过程中实时刷新预览框。
@@ -177,7 +189,7 @@ class RectCanvas(QLabel):
         if not self._base_pixmap or not self._drawing:
             return
         self._current = self._widget_point_to_image_point(event.position().toPoint())
-        self._render()
+        self.update()
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         """左键松开完成框选；单击或极小拖动不覆盖原有牌区。
@@ -198,28 +210,23 @@ class RectCanvas(QLabel):
                 rect = sanitize_pixel_rect((self._start.x(), self._start.y(), self._current.x(), self._current.y()), w, h)
                 self._rects[self._active_key] = rect
                 self.rect_changed.emit(self._active_key)
-            self._render()
+            self.update()
 
-    def _render(self) -> None:
-        """按当前缩放绘制底图与全部牌区边框。"""
-        if not self._base_pixmap:
-            self.setPixmap(QPixmap())
+    def paintEvent(self, event: QPaintEvent) -> None:
+        """在缓存的缩放底图上直接叠加绘制牌区边框与拖拽预览框。
+
+        Args:
+            event: Qt 绘制事件。
+        """
+        if not self._base_pixmap or not self._scaled_pixmap:
+            super().paintEvent(event)
             return
 
-        if self._display_scale < 0.999:
-            target_w = max(1, int(self._base_pixmap.width() * self._display_scale))
-            target_h = max(1, int(self._base_pixmap.height() * self._display_scale))
-            pixmap = self._base_pixmap.scaled(
-                target_w, target_h,
-                Qt.AspectRatioMode.KeepAspectRatio,
-                Qt.TransformationMode.SmoothTransformation,
-            )
-        else:
-            pixmap = QPixmap(self._base_pixmap)
-
+        pixmap = self._scaled_pixmap
         scale_x = pixmap.width() / float(self._base_pixmap.width())
         scale_y = pixmap.height() / float(self._base_pixmap.height())
-        painter = QPainter(pixmap)
+        painter = QPainter(self)
+        painter.drawPixmap(0, 0, pixmap)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
         for key, rect in self._rects.items():
@@ -252,4 +259,3 @@ class RectCanvas(QLabel):
             painter.drawRect(sx1, sy1, max(1, sx2 - sx1), max(1, sy2 - sy1))
 
         painter.end()
-        self.setPixmap(pixmap)

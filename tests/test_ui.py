@@ -20,14 +20,13 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 from PIL import Image
 from PySide6.QtCore import QCoreApplication, QEvent
 from PySide6.QtGui import QPixmap
-from PySide6.QtWidgets import QApplication, QBoxLayout, QLabel, QStatusBar, QToolButton
+from PySide6.QtWidgets import QApplication, QBoxLayout, QLabel, QMessageBox, QStatusBar, QToolButton
 
 from config import settings
 from config.store import read_config
 from config.version import APP_VERSION_TAG
 from core.inference_process import InferenceWorker
 from core.inference_protocol import Command
-from ui.dialogs.layout_editor_dialog import LayoutEditorDialog
 from ui.windows.launcher_window import LauncherWindow
 from ui.windows.tracker_window import CardUI
 from utils.layout_editor.coord import REGION_KEYS
@@ -131,24 +130,16 @@ class UITests(unittest.TestCase):
         self.assertEqual(self.window.layout_name, name)
 
     def test_edit_button_opens_the_requested_item_instead_of_the_current_layout(self) -> None:
-        """编辑图标明确指定布局，打开编辑器时临时隐藏配置大厅，关闭后恢复显示。"""
+        """编辑图标明确指定布局，在配置大厅内切入编辑工作台，取消返回后回到首页。"""
+        self.store.save_window_layout('要编辑的另一项', 'Other Game', {k: [0.1, 0.1, 0.4, 0.3] for k in REGION_KEYS}, set_current=False)
         launcher = self.make_launcher()
         launcher.show()
-        finished_callbacks: list[object] = []
-
-        with patch('ui.windows.tracker_window.LayoutEditorDialog') as editor_cls:
-            editor = editor_cls.return_value
-            editor.DialogCode.Accepted = 1
-            editor.saved_layout_name = None
-            editor.saved_set_current = False
-            editor.finished.connect.side_effect = finished_callbacks.append
-            self.window.on_layout_editor_clicked(launcher, '要编辑的另一项')
-            self.assertEqual(editor_cls.call_args.kwargs['initial_layout_name'], '要编辑的另一项')
-            self.assertTrue(launcher.isHidden())
-            editor.show.assert_called_once()
-            self.assertEqual(len(finished_callbacks), 1)
-            finished_callbacks[0](0)
-            self.assertFalse(launcher.isHidden())
+        with patch.object(launcher.layout_workspace, '_window_titles_provider', return_value=['Other Game']):
+            launcher._on_layout_card_edit('要编辑的另一项')
+            self.assertTrue(launcher.is_editing_layout)
+            self.assertEqual(launcher.layout_workspace._editing_layout_name, '要编辑的另一项')
+            launcher.layout_workspace.btn_cancel.click()
+            self.assertFalse(launcher.is_editing_layout)
 
     def test_panel_arrangement_reuses_history_and_does_not_reset_recognition(self) -> None:
         """上下与左右切换保留牌数、历史及控件，不触发后台配置或牌局重置。"""
@@ -318,80 +309,80 @@ class UITests(unittest.TestCase):
         self.assertEqual(self.window.layout_name, old_name)
 
     def test_editor_does_not_report_success_after_save_failure(self) -> None:
-        """底层保存失败时编辑器保持打开且没有成功消息。"""
-        with patch("ui.dialogs.layout_editor_dialog.list_visible_window_titles", return_value=["Game"]):
-            dialog = LayoutEditorDialog(self.window, initial_layout_name="new", config_store=self.store)
-        with patch.object(
-            dialog, "_build_normalized_layout", return_value=({}, None),
-        ), patch("ui.dialogs.layout_editor_dialog.get_layout_config", return_value=None), patch(
-            "ui.dialogs.layout_editor_dialog.save_layout", side_effect=PermissionError("locked"),
-        ), patch("ui.dialogs.layout_editor_dialog.QMessageBox.critical") as failure, patch(
-            "ui.dialogs.layout_editor_dialog.QMessageBox.information",
-        ) as success:
-            dialog._save_layout()
+        """底层保存失败时页内工作台保持打开且不发射保存成功信号。"""
+        launcher = self.make_launcher()
+        ws = launcher.layout_workspace
+        saved_events: list[tuple[str, bool]] = []
+        ws.manual_saved.connect(lambda n, c: saved_events.append((n, c)))
+        with patch.object(ws, "_window_titles_provider", return_value=["Game"]), patch(
+            "ui.controllers.capture_hide.AppWindowCaptureHider.hide_for_capture",
+        ), patch("ui.controllers.capture_hide.AppWindowCaptureHider.restore"), patch(
+            "ui.widgets.layout_workspace.capture_window_by_title",
+            return_value=Image.new("RGB", (800, 450)),
+        ):
+            launcher.open_layout_workspace("manual", None)
+            ws.combo_manual_window.setCurrentText("Game")
+            ws._capture_window()
+        with patch(
+            "ui.widgets.layout_workspace.QMessageBox.question",
+            return_value=QMessageBox.StandardButton.Yes,
+        ), patch(
+            "ui.widgets.layout_workspace.save_layout",
+            side_effect=PermissionError("locked"),
+        ), patch("ui.widgets.layout_workspace.QMessageBox.critical") as failure:
+            ws._save_manual_layout()
         failure.assert_called_once()
-        success.assert_not_called()
-        self.assertIsNone(dialog.saved_layout_name)
-        dialog.close()
+        self.assertEqual(saved_events, [])
+        self.assertTrue(launcher.is_editing_layout)
 
     def test_auto_layout_saves_only_after_backend_ack(self) -> None:
         """自动布局选择窗口后无需框选，且等待子进程成功才写配置。"""
         launcher = self.make_launcher()
+        ws = launcher.layout_workspace
         self.window.worker.state = "ready"
-        with patch("ui.windows.tracker_window.list_visible_window_titles", return_value=["Game"]), patch(
-            "ui.windows.tracker_window.AutoLayoutDialog",
-        ) as editor, patch.object(self.window.worker, "switch_layout", return_value=51) as switch, patch.object(
-            self.store, "save_window_layout",
-        ) as save:
-            editor.return_value.DialogCode.Accepted = 1
-            editor.return_value.layout_name = '我的自动布局'
-            editor.return_value.window_title = 'Game'
-            callbacks: list[object] = []
-            editor.return_value.finished.connect.side_effect = callbacks.append
-            self.window.on_auto_layout_clicked(launcher)
-            callbacks[0](1)
+        with patch.object(ws, "_window_titles_provider", return_value=["Game"]), patch.object(
+            self.window.worker, "switch_layout", return_value=51,
+        ) as switch, patch.object(self.store, "save_window_layout") as save:
+            launcher.open_layout_workspace("auto", None)
+            ws.combo_auto_window.setCurrentText("Game")
+            ws.edit_auto_name.setText("我的自动布局")
+            ws.btn_save.click()
             save.assert_not_called()
             switch.assert_called_once_with("我的自动布局", {"window_title": "Game", "layout": {}, "mode": "auto"})
             self.window.worker.command_completed.emit(51, "switch_layout", True, "")
             save.assert_called_once_with("我的自动布局", "Game", {}, mode="auto")
 
     def test_auto_layout_cancel_does_not_change_configuration(self) -> None:
-        """取消窗口选择不发命令也不写配置。"""
+        """取消自动布局编辑不发命令也不写配置。"""
         launcher = self.make_launcher()
-        with patch("ui.windows.tracker_window.list_visible_window_titles", return_value=["Game"]), patch(
-            "ui.windows.tracker_window.AutoLayoutDialog",
-        ) as editor, patch.object(self.window.worker, "switch_layout") as switch, patch.object(
-            self.store, "save_window_layout",
-        ) as save:
-            editor.return_value.DialogCode.Accepted = 1
-            callbacks: list[object] = []
-            editor.return_value.finished.connect.side_effect = callbacks.append
-            self.window.on_auto_layout_clicked(launcher)
-            callbacks[0](0)
+        ws = launcher.layout_workspace
+        with patch.object(ws, "_window_titles_provider", return_value=["Game"]), patch.object(
+            self.window.worker, "switch_layout",
+        ) as switch, patch.object(self.store, "save_window_layout") as save:
+            launcher.open_layout_workspace("auto", None)
+            ws.btn_cancel.click()
             switch.assert_not_called()
             save.assert_not_called()
+            self.assertFalse(launcher.is_editing_layout)
 
     def test_named_auto_preset_persists_after_ack_and_is_reusable_without_window_picker(self) -> None:
         """命名自动布局保存完整目标，重开后直接选用而不再次枚举窗口。"""
         launcher = self.make_launcher()
+        ws = launcher.layout_workspace
         self.window.worker.state = 'ready'
-        with patch('ui.windows.tracker_window.list_visible_window_titles', return_value=['Game']), \
-                patch('ui.windows.tracker_window.AutoLayoutDialog') as editor, \
+        with patch.object(ws, '_window_titles_provider', return_value=['Game']), \
                 patch.object(self.window.worker, 'switch_layout', return_value=71):
-            editor.return_value.DialogCode.Accepted = 1
-            editor.return_value.layout_name = '可复用自动布局'
-            editor.return_value.window_title = 'Game'
-            callbacks: list[object] = []
-            editor.return_value.finished.connect.side_effect = callbacks.append
-            self.window.on_auto_layout_clicked(launcher)
-            callbacks[0](1)
+            launcher.open_layout_workspace('auto', None)
+            ws.combo_auto_window.setCurrentText('Game')
+            ws.edit_auto_name.setText('可复用自动布局')
+            ws.btn_save.click()
             self.assertNotIn('可复用自动布局', self.store.current.window_layouts)
             self.window.worker.command_completed.emit(71, 'switch_layout', True, '')
         saved = read_config(str(self.config_path))
         expected = {'window_title': 'Game', 'mode': 'auto', 'layout': {}}
         self.assertEqual(saved['window_layouts']['可复用自动布局'], expected)
         self.assertEqual(saved['current_layout'], '可复用自动布局')
-        with patch('ui.windows.tracker_window.list_visible_window_titles') as picker, \
+        with patch('utils.layout_editor.service.list_visible_window_titles') as picker, \
                 patch.object(self.window.worker, 'switch_layout', return_value=72) as switch:
             self.window.on_layout_changed('可复用自动布局')
             switch.assert_called_once_with('可复用自动布局', expected)
@@ -402,18 +393,15 @@ class UITests(unittest.TestCase):
         """后端拒绝新自动布局时不写入草稿，也不更改活动布局。"""
         old_name = self.window.layout_name
         launcher = self.make_launcher()
+        ws = launcher.layout_workspace
         self.window.worker.state = 'ready'
-        with patch('ui.windows.tracker_window.list_visible_window_titles', return_value=['Game']), \
-                patch('ui.windows.tracker_window.AutoLayoutDialog') as editor, \
+        with patch.object(ws, '_window_titles_provider', return_value=['Game']), \
                 patch.object(self.window.worker, 'switch_layout', return_value=73), \
                 patch.object(self.store, 'save_window_layout') as save:
-            editor.return_value.DialogCode.Accepted = 1
-            editor.return_value.layout_name = '未成功的自动布局'
-            editor.return_value.window_title = 'Game'
-            callbacks: list[object] = []
-            editor.return_value.finished.connect.side_effect = callbacks.append
-            self.window.on_auto_layout_clicked(launcher)
-            callbacks[0](1)
+            launcher.open_layout_workspace('auto', None)
+            ws.combo_auto_window.setCurrentText('Game')
+            ws.edit_auto_name.setText('未成功的自动布局')
+            ws.btn_save.click()
             self.window.worker.command_completed.emit(73, 'switch_layout', False, '拒绝')
             save.assert_not_called()
         self.assertEqual(self.window.layout_name, old_name)
@@ -537,7 +525,7 @@ class UITests(unittest.TestCase):
             self.window._last_cycle_start = 10.00  # 耗时 300ms >= 250ms
             self.window.on_worker_finished()
             self.assertFalse(self.window._busy)
-            single_shot.assert_called_once_with(0, self.window.request_one_update)
+            single_shot.assert_called_once_with(0, self.window, self.window.request_one_update)
 
         self.window._busy = True
         with patch("ui.windows.tracker_window.time.perf_counter", return_value=10.10), \
@@ -546,6 +534,51 @@ class UITests(unittest.TestCase):
             self.window.on_worker_finished()
             self.assertFalse(self.window._busy)
             single_shot.assert_not_called()
+
+    def test_attach_launcher_deduplicates_signal_connections(self) -> None:
+        """重复绑定同一个配置大厅时不会导致信号槽重复触发。"""
+        launcher = self.make_launcher()
+        self.window.attach_launcher(launcher)
+        with patch.object(self.window, "enter_tracking_mode") as enter_mock:
+            launcher.start_tracking_requested.emit()
+            enter_mock.assert_called_once()
+
+    def test_model_combo_refreshes_on_popup_and_submits_exact_name(self) -> None:
+        """运行期权重目录变化时，展开模型下拉框刷新并按准确模型名提交切换。"""
+        launcher = self.make_launcher()
+        self.window.worker.state = "ready"
+        with patch.object(self.store, "available_models", return_value=["model_new", "model_old"]), \
+                patch.object(self.window.worker, "switch_model", return_value=88) as switch:
+            launcher.combo_model.showPopup()
+            launcher.combo_model.hidePopup()
+            self.assertEqual(
+                [launcher.combo_model.itemText(i) for i in range(launcher.combo_model.count())],
+                ["model_new", "model_old"],
+            )
+            launcher.combo_model.setCurrentIndex(1)
+            switch.assert_called_once_with("model_old")
+
+    def test_preview_corrupt_title_and_minimized_frame_deferral(self) -> None:
+        """预览图解码失败标题不显示 0x0；最小化期间暂存最新帧，恢复时补绘。"""
+        from ui.windows.preview_window import ScreenshotPreviewDialog
+
+        dialog = ScreenshotPreviewDialog()
+        self.addCleanup(dialog.deleteLater)
+        dialog.update_image(b"not-a-jpeg", {})
+        self.assertIn("截图读取失败", dialog.windowTitle())
+        self.assertNotIn("0×0", dialog.windowTitle())
+
+        buf = BytesIO()
+        Image.new("RGB", (640, 360), "blue").save(buf, format="JPEG")
+        with patch.object(dialog, "isMinimized", return_value=True), \
+                patch.object(dialog.image_label, "set_image") as set_image:
+            dialog.update_image(buf.getvalue(), {}, source_description="手动原图")
+            set_image.assert_not_called()
+            self.assertIsNotNone(dialog._deferred_frame)
+        with patch.object(dialog, "isMinimized", return_value=False):
+            dialog.changeEvent(QEvent(QEvent.Type.WindowStateChange))
+        self.assertIsNone(dialog._deferred_frame)
+        self.assertIn("640×360", dialog.windowTitle())
 
 
 if __name__ == "__main__":

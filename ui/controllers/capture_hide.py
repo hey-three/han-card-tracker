@@ -11,8 +11,15 @@ import sys
 import time
 from collections.abc import Callable
 
-from PySide6.QtCore import QPoint, QSize
+from PySide6.QtCore import QPoint, QSize, Qt
 from PySide6.QtWidgets import QApplication, QWidget
+import shiboken6
+
+_SKIP_WINDOW_TYPES = (
+    Qt.WindowType.ToolTip,
+    Qt.WindowType.Popup,
+    Qt.WindowType.SplashScreen,
+)
 
 
 class AppWindowCaptureHider:
@@ -20,8 +27,7 @@ class AppWindowCaptureHider:
 
     Attributes:
         pushed_back: 当前是否已将应用窗口移出屏幕。
-        lowered_windows: 本次避让的顶层窗口列表。
-        restore_states: 待恢复的 ``(窗口, 逻辑位置, 逻辑尺寸)`` 列表。
+        restore_states: 待恢复的 ``(窗口, 逻辑位置, 逻辑尺寸, 窗口状态)`` 列表。
     """
 
     def __init__(self, anchor_widget: QWidget) -> None:
@@ -32,8 +38,7 @@ class AppWindowCaptureHider:
         """
         self._anchor = anchor_widget
         self.pushed_back: bool = False
-        self.lowered_windows: list[QWidget] = []
-        self.restore_states: list[tuple[QWidget, QPoint, QSize]] = []
+        self.restore_states: list[tuple[QWidget, QPoint, QSize, Qt.WindowState]] = []
 
     @staticmethod
     def move_window(
@@ -104,9 +109,11 @@ class AppWindowCaptureHider:
             offscreen_x = -10000
             offscreen_y = -10000
 
-        windows = [w for w in app.topLevelWidgets() if w is not None and w.isVisible()]
-        self.lowered_windows = windows
-        self.restore_states = [(w, w.pos(), w.size()) for w in windows]
+        windows = [
+            w for w in app.topLevelWidgets()
+            if w is not None and shiboken6.isValid(w) and w.isVisible() and w.windowType() not in _SKIP_WINDOW_TYPES
+        ]
+        self.restore_states = [(w, w.pos(), w.size(), w.windowState()) for w in windows]
         self.pushed_back = True
         for index, window in enumerate(windows):
             try:
@@ -118,33 +125,37 @@ class AppWindowCaptureHider:
         (wait_fn or self.wait_for_desktop_to_settle)()
 
     def restore(self) -> None:
-        """按避让前记录的 Qt 逻辑位置与尺寸恢复全部应用窗口，并重新激活锚点窗口。"""
+        """按避让前记录的 Qt 逻辑位置、尺寸与最大化状态恢复全部应用窗口，并重新激活锚点窗口。"""
         if not self.pushed_back:
             return
         app = QApplication.instance()
         restore_states = self.restore_states
         self.pushed_back = False
         self.restore_states = []
-        for window, position, size in restore_states:
+        for window, position, size, state in restore_states:
             try:
-                if window is not None:
-                    self.move_window(
-                        window,
-                        position.x(),
-                        position.y(),
-                        size.width(),
-                        size.height(),
-                        resize=True,
+                if window is not None and shiboken6.isValid(window):
+                    is_max_or_full = bool(
+                        state & (Qt.WindowState.WindowMaximized | Qt.WindowState.WindowFullScreen)
                     )
+                    if is_max_or_full:
+                        window.setWindowState(state)
+                    else:
+                        self.move_window(
+                            window,
+                            position.x(),
+                            position.y(),
+                            size.width(),
+                            size.height(),
+                            resize=True,
+                        )
             except Exception:
                 pass
         try:
-            self._anchor.raise_()
-            self._anchor.activateWindow()
+            if shiboken6.isValid(self._anchor):
+                self._anchor.raise_()
+                self._anchor.activateWindow()
         except Exception:
             pass
         if app is not None:
             app.processEvents()
-        self.pushed_back = False
-        self.lowered_windows = []
-        self.restore_states = []

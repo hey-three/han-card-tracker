@@ -204,10 +204,6 @@ def build_launcher_stylesheet(tokens: ThemeTokens) -> str:
         font-weight: 700;
         color: {t.text_primary};
     }}
-    QLabel#LauncherPageSubtitle {{
-        font-size: 12px;
-        color: {t.text_muted};
-    }}
     QLabel#CardSectionTitle {{
         font-size: 13px;
         font-weight: 700;

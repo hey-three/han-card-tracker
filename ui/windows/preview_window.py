@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from PySide6.QtCore import QRect, Qt
+from PySide6.QtCore import QEvent, QRect, Qt
 from PySide6.QtGui import QColor, QFont, QImage, QPainter, QPen, QPixmap, QResizeEvent
 from PySide6.QtWidgets import QDialog, QLabel, QSizePolicy, QVBoxLayout, QWidget
 
@@ -169,6 +169,12 @@ class ScreenshotPreviewDialog(QDialog):
         self.setWindowTitle("YOLO 输入预览")
         width = COMPACT_WINDOW_WIDTH
         self.resize(width, round(width * 9 / 16) + 22)
+        self._deferred_frame: tuple[
+            bytes,
+            dict[str, tuple[float, float, float, float]],
+            dict[str, str],
+            str,
+        ] | None = None
         self.image_label = ScreenshotPreviewLabel(self)
         layout = QVBoxLayout(self)
         layout.addWidget(self.image_label)
@@ -180,7 +186,7 @@ class ScreenshotPreviewDialog(QDialog):
         region_labels: Mapping[str, str] | None = None,
         source_description: str = '',
     ) -> None:
-        """将最新截图和已确认牌区边界交给预览标签显示。
+        """将最新截图和已确认牌区边界交给预览标签显示；窗口最小化时仅暂存最新帧。
 
         Args:
             image_data: JPEG 编码的当前截图。
@@ -188,8 +194,20 @@ class ScreenshotPreviewDialog(QDialog):
             region_labels: 区域键到可读名称的映射。
             source_description: 此帧实际路线和捕获方式，不根据当前下拉选择猜测。
         """
+        if self.isMinimized():
+            self._deferred_frame = (
+                image_data,
+                dict(regions or {}),
+                dict(region_labels or {}),
+                source_description,
+            )
+            return
+        self._deferred_frame = None
         self.image_label.set_image(image_data, regions or {}, region_labels or {})
         pixmap = self.image_label._source_pixmap
+        if pixmap.isNull():
+            self.setWindowTitle('YOLO 输入预览 · 截图读取失败')
+            return
         full = '整图' in source_description or '原图' in source_description
         kind = '拼图' if '拼图' in source_description and not full else '原图'
         capture = ' · 桌面回退（需无遮挡）' if '桌面回退' in source_description else ''
@@ -201,5 +219,22 @@ class ScreenshotPreviewDialog(QDialog):
         Args:
             message: 等待新帧的说明。
         """
+        self._deferred_frame = None
         self.setWindowTitle('YOLO 输入预览 · 等待新帧')
         self.image_label.clear_image(message)
+
+    def changeEvent(self, event: QEvent) -> None:
+        """预览窗从最小化恢复时立即补绘暂存的最新一帧。
+
+        Args:
+            event: Qt 窗口状态变化事件。
+        """
+        super().changeEvent(event)
+        if (
+            event.type() == QEvent.Type.WindowStateChange
+            and not self.isMinimized()
+            and self._deferred_frame is not None
+        ):
+            frame = self._deferred_frame
+            self._deferred_frame = None
+            self.update_image(*frame)
