@@ -72,6 +72,8 @@ def sync_diagnostic_round(
     current_round: int,
     before_state: int,
     after_state: int,
+    *,
+    rolled_over: bool = False,
 ) -> int:
     """在活跃诊断会话期间追踪开局边界并通知录制器切换局目录。
 
@@ -80,15 +82,18 @@ def sync_diagnostic_round(
         current_round: 当前局号。
         before_state: 本帧更新前的 Tracker 状态。
         after_state: 本帧更新后的 Tracker 状态。
+        rolled_over: 为 True 时表示本帧发生了直接进入新一局的热切换重开。
 
     Returns:
         更新后的局号。
     """
     if recorder is None or recorder.status().get("state") not in ("starting", "recording", "backpressure"):
         return current_round
-    if after_state != settings.WAIT_BEGIN and (before_state == settings.WAIT_BEGIN or current_round == 0):
+    if after_state != settings.WAIT_BEGIN and (
+        rolled_over or before_state == settings.WAIT_BEGIN or current_round == 0
+    ):
         next_round = current_round + 1
-        recorder.note_round(next_round, before_state == settings.WAIT_BEGIN)
+        recorder.note_round(next_round, rolled_over or before_state == settings.WAIT_BEGIN)
         return next_round
     return current_round
 

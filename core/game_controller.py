@@ -176,11 +176,13 @@ class GameController:
         Args:
             before_state: 本帧更新前的Tracker状态。
         """
+        rolled_over = bool(getattr(self.tracker, "round_rolled_over", False))
         self._diagnostic_round = sync_diagnostic_round(
             getattr(self, "diagnostics", None),
             getattr(self, "_diagnostic_round", 0),
             before_state,
             self.tracker.state,
+            rolled_over=rolled_over,
         )
 
     def _diagnostic_context(self) -> dict[str, object]:
@@ -379,10 +381,15 @@ class GameController:
         remain_cards: dict[str, int]
         show_cards: dict[str, list[list[str]]]
         remain_cards, show_cards, yolo_ms = self.tracker.get_cards_number(frame_data, yolo_ms, known_regions)
-        if (isinstance(self.layout_analyzer, AutoLayoutAnalyzer) and isinstance(self.tracker, DoudizhuTracker)
-                and self.tracker.awaiting_next_round and not was_awaiting):
-            self.layout_analyzer.wait_for_next_round(self.tracker.round_end_reason)
-            self.packed_pipeline.reset()
+        if isinstance(self.tracker, DoudizhuTracker):
+            if self.tracker.awaiting_next_round and not was_awaiting:
+                if isinstance(self.layout_analyzer, AutoLayoutAnalyzer):
+                    self.layout_analyzer.wait_for_next_round(self.tracker.round_end_reason)
+                self.packed_pipeline.reset()
+            elif self.tracker.round_rolled_over:
+                if isinstance(self.layout_analyzer, AutoLayoutAnalyzer):
+                    self.layout_analyzer.reset_round_plays()
+                self.packed_pipeline.reset()
         self._sync_frame_buffer(invalidate=False)
         zone_cards: dict[str, list[list[str]]] = self._format_zone_cards(show_cards)
         finished = time.perf_counter()

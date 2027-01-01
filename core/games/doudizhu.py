@@ -12,8 +12,10 @@ import config.settings as settings
 from config.settings import HAS_STARTED, STARTED_RECORD_CARD, WAIT_BEGIN
 from core.games.base_tracker import BaseCardTracker
 from core.games.doudizhu_rules import (
+    HAND_ANOMALY_NEW_CARDS_THRESHOLD,
     MAX_HAND_CARDS,
     compute_hand_superset_diff,
+    is_hand_round_anomaly,
     is_valid_doudizhu_cards,
     is_valid_doudizhu_play,
 )
@@ -53,8 +55,11 @@ class DoudizhuTracker(BaseCardTracker):
         """
         super().__init__(layout_name, config=config)
         self.awaiting_next_round = False
+        self.round_rolled_over = False
         self.round_end_reason = ""
         self._initial_hand: list[str] = []
+        self._last_stable_hand: list[str] = []
+        self._hand_history: list[tuple[float, Counter[str]]] = []
         self._bottom_visible = False
         self._bottom_start_frames = 0
         self._empty_frames = 0
@@ -112,8 +117,11 @@ class DoudizhuTracker(BaseCardTracker):
         """显式重置时立即清空显示和所有确认状态。"""
         super().reset()
         self.awaiting_next_round = False
+        self.round_rolled_over = False
         self.round_end_reason = ""
         self._initial_hand = []
+        self._last_stable_hand = []
+        self._hand_history = []
         self._hand_cleared_for_next_round = True
         self.interrupt_observation()
         self.no_target_time = time.time()
@@ -122,17 +130,71 @@ class DoudizhuTracker(BaseCardTracker):
         """本局结束时直接重置记牌器余牌与出牌历史，进入下一局等待状态。
 
         Args:
-            reason: 本局满足空区结束条件的原因说明。
+            reason: 本局满足结束条件的原因说明。
         """
         had_empty_end = self._empty_frames > 0
         super().reset()
         self.state = WAIT_BEGIN
         self.awaiting_next_round = True
+        self.round_rolled_over = False
         self.round_end_reason = reason
         self._initial_hand = []
+        self._last_stable_hand = []
+        self._hand_history = []
         self._hand_cleared_for_next_round = had_empty_end
         self.interrupt_observation()
         self.no_target_time = time.time()
+
+    def _record_hand_snapshot(self, hand: Sequence[str], now: float | None = None) -> None:
+        """记录本帧稳定手牌并按 ``RESET_TIME`` 裁剪滑动时间窗。
+
+        Args:
+            hand: 当前稳定确认的本家手牌。
+            now: 可选单调时钟秒数；省略时自动读取。
+        """
+        ts = monotonic() if now is None else now
+        cutoff = ts - self._config.reset_time
+        self._hand_history = [(t, counts) for t, counts in self._hand_history if t >= cutoff]
+        self._hand_history.append((ts, Counter(hand)))
+        self._last_stable_hand = list(hand)
+
+    def _recent_hand_snapshots(self, now: float) -> list[Counter[str]]:
+        """返回过去 ``RESET_TIME`` 秒内留存的稳定手牌计数快照列表。
+
+        Args:
+            now: 当前单调时钟秒数。
+
+        Returns:
+            时间窗口内的稳定手牌计数列表。
+        """
+        cutoff = now - self._config.reset_time
+        self._hand_history = [(t, counts) for t, counts in self._hand_history if t >= cutoff]
+        return [counts for _, counts in self._hand_history]
+
+    def _rollover_hand_only_round(self, new_hand: Sequence[str], reason: str, now: float) -> None:
+        """仅手牌模式下触发手牌突变热切换：重置旧局并当帧直接扣除新稳定手牌。
+
+        Args:
+            new_hand: 已连续稳定确认的新一局手牌。
+            reason: 触发热切换重开的原因说明。
+            now: 当前单调时钟秒数。
+        """
+        super().reset()
+        self.state = STARTED_RECORD_CARD
+        self.awaiting_next_round = False
+        self.round_rolled_over = True
+        self.round_end_reason = reason
+        self._bottom_visible = False
+        self._bottom_start_frames = 0
+        self._empty_frames = 0
+        self._empty_since = None
+        self._hand_cleared_for_next_round = False
+        self.no_target_time = time.time()
+        self._initial_hand = list(new_hand)
+        self._delete_played_cards(self._initial_hand)
+        self._last_stable_hand = list(new_hand)
+        self._hand_history = [(now, Counter(new_hand))]
+        self.frame_caches["player_hand"] = [list(new_hand) for _ in range(self._required_frames())]
 
     def interrupt_observation(self) -> None:
         """暂停或未知帧打断确认序列；保留当前牌局状态和显示。"""
@@ -154,7 +216,7 @@ class DoudizhuTracker(BaseCardTracker):
         if self._empty_since is None:
             self._empty_since = now
         self._empty_frames += 1
-        if self._empty_frames >= max(3, required) and now - self._empty_since >= self._config.reset_time:
+        if self._empty_frames >= required and now - self._empty_since >= self._config.reset_time:
             self.begin_waiting(reason)
 
     def observe_round_presence(self, present: bool | None, hand_present: bool | None = None) -> None:
@@ -232,6 +294,7 @@ class DoudizhuTracker(BaseCardTracker):
             剩余牌数、出牌历史和模型耗时；本局结束后立即重置为初始 54 张与空历史。
         """
         self._last_yolo_ms = yolo_ms
+        self.round_rolled_over = False
         known = set(frame_data) if known_regions is None else known_regions
         bottom_present = bool(frame_data.get("landlord_cards")) if "landlord_cards" in known else None
         hand_present = bool(frame_data.get("player_hand")) if "player_hand" in known else None
@@ -316,23 +379,44 @@ class DoudizhuTracker(BaseCardTracker):
         self.round_end_reason = ""
 
     def on_start_recording(self) -> None:
-        """开局首次稳定确认手牌时直接从剩余牌中扣除。"""
+        """开局首次稳定确认手牌时直接从剩余牌中扣除并初始化滑动时间窗。"""
         self._initial_hand = list(self.frame_caches["player_hand"][-1])
         self._delete_played_cards(self._initial_hand)
+        self._last_stable_hand = list(self._initial_hand)
+        self._hand_history = [(monotonic(), Counter(self._initial_hand))]
 
     def on_recording_frame(self) -> None:
-        """仅手牌模式下，若后续稳定手牌为已扣手牌的真超集则仅补扣新增差集。"""
-        if not self._is_hand_only_mode() or not self._has_stable_valid_hand(limit_hand_size=True):
+        """记牌阶段处理仅手牌真超集增量补扣及纯手牌滑动时间窗换局突变热切换。"""
+        if not self._has_stable_valid_hand(limit_hand_size=True):
             return
         current_hand = self.frame_caches["player_hand"][-1]
-        diff = compute_hand_superset_diff(self._initial_hand, current_hand)
-        if not diff:
+        now = monotonic()
+        if self._is_hand_only_mode():
+            diff = compute_hand_superset_diff(self._initial_hand, current_hand)
+            if diff:
+                no_opponent_play = not any(self.show_cards[zone] for zone in ("left", "right"))
+                small_expansion = len(diff) < HAND_ANOMALY_NEW_CARDS_THRESHOLD
+                diff_counts = Counter(diff)
+                if (no_opponent_play or small_expansion) and all(
+                    self.remain_cards.get(rank, 0) >= count for rank, count in diff_counts.items()
+                ):
+                    self._delete_played_cards(diff)
+                    self._initial_hand = list(current_hand)
+                    self._record_hand_snapshot(current_hand, now)
+                    return
+        recent_window = self._recent_hand_snapshots(now)
+        if is_hand_round_anomaly(self._last_stable_hand, recent_window, current_hand):
+            reason = (
+                f"本家手牌相对近 {self._config.reset_time:g} 秒记录新增至少 "
+                f"{HAND_ANOMALY_NEW_CARDS_THRESHOLD} 张异牌，判定新一局"
+            )
+            if self._is_hand_only_mode():
+                self._rollover_hand_only_round(current_hand, reason, now)
+            else:
+                self.begin_waiting(reason)
+                self.round_rolled_over = True
             return
-        diff_counts = Counter(diff)
-        if not all(self.remain_cards.get(rank, 0) >= count for rank, count in diff_counts.items()):
-            return
-        self._delete_played_cards(diff)
-        self._initial_hand = list(current_hand)
+        self._record_hand_snapshot(current_hand, now)
 
     def initialize_from_layout(self, frame_data: dict[str, list[str]]) -> None:
         """兼容已稳定的布局快照入口；正式流水线按逐帧确认推进。

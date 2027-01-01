@@ -1,13 +1,14 @@
-"""三人斗地主无状态领域规则：牌组张数校验、合法出牌牌型判定与手牌真子集增量差集计算。"""
+"""三人斗地主无状态领域规则：牌组张数校验、合法出牌牌型判定、手牌超集差集与换局突变检测。"""
 
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 import config.settings as settings
 
 MAX_HAND_CARDS: int = 20
+HAND_ANOMALY_NEW_CARDS_THRESHOLD: int = 4
 _SEQUENCE_RANKS: tuple[str, ...] = ("3", "4", "5", "6", "7", "8", "9", "10", "J", "Q", "K", "A")
 _SEQUENCE_INDEX: dict[str, int] = {rank: idx for idx, rank in enumerate(_SEQUENCE_RANKS)}
 
@@ -78,6 +79,92 @@ def compute_hand_superset_diff(previous_hand: Sequence[str], current_hand: Seque
         else:
             diff.append(card)
     return diff
+
+
+def count_new_cards(
+    reference: Sequence[str] | Mapping[str, int],
+    current: Sequence[str] | Mapping[str, int],
+) -> int:
+    """计算当前牌组相对于参照牌组的新增异牌张数（多重集差集基数）。
+
+    Args:
+        reference: 参照牌组（牌点序列或牌点计数映射）。
+        current: 当前牌组（牌点序列或牌点计数映射）。
+
+    Returns:
+        当前牌组中超出参照牌组各牌点计数的总张数。
+
+    Examples:
+        >>> count_new_cards(['3', '4', '5', '6', '7', '8'], ['10', '10', 'Q', 'K'])
+        4
+        >>> count_new_cards(['3', '4', '5', '6', '7'], ['3', '6', '7'])
+        0
+    """
+    ref_counts = Counter(reference)
+    curr_counts = Counter(current)
+    return sum((curr_counts - ref_counts).values())
+
+
+def build_hand_window_envelope(history: Sequence[Mapping[str, int]]) -> Counter[str]:
+    """合并时间窗口内多次稳定手牌快照，按牌点取最大张数构成手牌包络。
+
+    Args:
+        history: 时间窗口内的手牌计数快照序列。
+
+    Returns:
+        各牌点在窗口内出现的最大张数 ``Counter``。
+
+    Examples:
+        >>> dict(build_hand_window_envelope([{'3': 2, '4': 1}, {'3': 1, '5': 1}]))
+        {'3': 2, '4': 1, '5': 1}
+    """
+    envelope: Counter[str] = Counter()
+    for snapshot in history:
+        for rank, count in snapshot.items():
+            if count > envelope[rank]:
+                envelope[rank] = count
+    return envelope
+
+
+def is_hand_round_anomaly(
+    previous_hand: Sequence[str],
+    window_history: Sequence[Mapping[str, int]],
+    current_hand: Sequence[str],
+    *,
+    threshold: int = HAND_ANOMALY_NEW_CARDS_THRESHOLD,
+) -> bool:
+    """两级回溯判断当前稳定手牌是否触发新一局异常突变。
+
+    先与上一帧稳定手牌比较新增异牌张数；达到 ``threshold`` 时，再回溯比较
+    过去 ``RESET_TIME`` 秒滑动时间窗的手牌包络。若相对时间窗包络的新增异牌仍
+    达到 ``threshold``，说明并非短暂遮挡恢复，判定为新一局手牌突变。
+
+    Args:
+        previous_hand: 上一次稳定记录的本家手牌。
+        window_history: 过去 ``RESET_TIME`` 秒内保留的稳定手牌计数快照。
+        current_hand: 当前连续帧稳定确认的本家手牌。
+        threshold: 判定换局突变的最小新增异牌张数，默认 4 张。
+
+    Returns:
+        确认属于新一局手牌突变时返回 True，遮挡恢复或正常出牌返回 False。
+
+    Raises:
+        ValueError: ``threshold`` 非正整数。
+
+    Examples:
+        >>> is_hand_round_anomaly(['3', '6', '7'], [Counter(['3', '4', '5', '6', '7', '8', '9'])], ['3', '4', '5', '6', '7', '8', '9'])
+        False
+        >>> is_hand_round_anomaly(['3', '4', '5', '6', '7', '8'], [Counter(['3', '4', '5', '6', '7', '8'])], ['10', '10', 'Q', 'K'])
+        True
+    """
+    if threshold <= 0:
+        raise ValueError("threshold 必须为正整数")
+    if not previous_hand or not current_hand:
+        return False
+    if count_new_cards(previous_hand, current_hand) < threshold:
+        return False
+    envelope = build_hand_window_envelope([*window_history, Counter(previous_hand)])
+    return count_new_cards(envelope, current_hand) >= threshold
 
 
 def is_valid_doudizhu_play(cards: Sequence[str]) -> bool:

@@ -26,8 +26,6 @@ INTERVAL_TEXT_OPTIONS: tuple[str, ...] = tuple(label for _, label in INTERVAL_IT
 
 # 回合结束等待时长（秒）
 RESET_TIME_ITEMS: tuple[tuple[float, str], ...] = (
-    (1.0, "1.0秒"),
-    (1.5, "1.5秒"),
     (2.0, "2.0秒"),
     (2.5, "2.5秒"),
     (3.0, "3.0秒"),
@@ -35,6 +33,12 @@ RESET_TIME_ITEMS: tuple[tuple[float, str], ...] = (
     (4.0, "4.0秒"),
     (4.5, "4.5秒"),
     (5.0, "5.0秒"),
+    (5.5, "5.5秒"),
+    (6.0, "6.0秒"),
+    (6.5, "6.5秒"),
+    (7.0, "7.0秒"),
+    (7.5, "7.5秒"),
+    (8.0, "8.0秒"),
 )
 RESET_TIME_OPTIONS: tuple[float, ...] = tuple(value for value, _ in RESET_TIME_ITEMS)
 RESET_TIME_TEXT_OPTIONS: tuple[str, ...] = tuple(label for _, label in RESET_TIME_ITEMS)

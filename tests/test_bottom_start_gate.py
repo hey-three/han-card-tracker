@@ -5,8 +5,13 @@ from unittest.mock import patch
 
 from config import settings
 from config.app_config import AppConfig
+from config.options import RESET_TIME_OPTIONS
 from core.games.doudizhu import DoudizhuTracker
-from core.games.doudizhu_rules import compute_hand_superset_diff
+from core.games.doudizhu_rules import (
+    compute_hand_superset_diff,
+    count_new_cards,
+    is_hand_round_anomaly,
+)
 
 
 def make_cards(counts: dict[str, int]) -> list[str]:
@@ -312,6 +317,166 @@ class BottomStartGateTests(unittest.TestCase):
         self.assertEqual(compute_hand_superset_diff(["3", "4", "5"], ["3", "4"]), [])
         self.assertEqual(compute_hand_superset_diff(["3", "4", "5"], ["3", "4", "6", "7"]), [])
         self.assertEqual(compute_hand_superset_diff([], ["3", "4"]), [])
+
+    def test_empty_end_follows_frame_length_without_hardcoded_three_floor(self) -> None:
+        """空手牌结束帧数直接遵循 FRAME_LENGTH，不再与 3 取最大值。"""
+        now = 0.0
+        with patch("core.games.doudizhu.monotonic", side_effect=lambda: now):
+            self.tracker = DoudizhuTracker(
+                config=AppConfig(frame_length=2, debug_mode=False, opening_trigger="hand_only", reset_time=2.0)
+            )
+            for _ in range(2):
+                now += 0.5
+                self.feed([], ["3", "4", "5", "6", "7"])
+            self.assertEqual(self.tracker.state, settings.STARTED_RECORD_CARD)
+
+            # 第 1 帧空牌启动计时，第 2 帧已满 FRAME_LENGTH=2 且时长 >= 2.0s 即刻结束
+            now += 0.5
+            self.feed([], [])
+            self.assertFalse(self.tracker.awaiting_next_round)
+            now += 2.0
+            self.feed([], [])
+            self.assertTrue(self.tracker.awaiting_next_round)
+            self.assertEqual(self.tracker.state, settings.WAIT_BEGIN)
+            self.assertEqual(sum(self.tracker.remain_cards.values()), 54)
+
+    def test_occlusion_recovery_within_reset_time_never_restarts_round(self) -> None:
+        """局部遮挡与短暂全遮挡在 RESET_TIME 内恢复手牌时，不触发新一局重开。"""
+        now = 0.0
+        with patch("core.games.doudizhu.monotonic", side_effect=lambda: now):
+            self.tracker = DoudizhuTracker(
+                config=AppConfig(frame_length=2, debug_mode=False, opening_trigger="hand_only", reset_time=4.0)
+            )
+            full_hand = ["3", "4", "5", "6", "7", "8", "9"]
+            for _ in range(2):
+                now += 0.3
+                self.feed([], full_hand)
+            self.assertEqual(self.tracker.state, settings.STARTED_RECORD_CARD)
+            # 对手先出一张 K，确保不误清空已有牌局历史
+            for _ in range(2):
+                now += 0.3
+                self.feed([], full_hand, left_play=["K"])
+            self.assertEqual(self.tracker.show_cards["left"], [["K"]])
+
+            # 1) 局部遮挡：7 张挡成 3 张（少 4 张），2 秒后恢复为原 7 张（相对上一帧 +4 张，但属于时间窗子集）
+            for _ in range(2):
+                now += 0.5
+                self.feed([], ["3", "6", "7"])
+            for _ in range(2):
+                now += 0.5
+                self.feed([], full_hand)
+            self.assertFalse(self.tracker.round_rolled_over)
+            self.assertEqual(self.tracker.show_cards["left"], [["K"]])
+            self.assertEqual(sum(self.tracker.remain_cards.values()), 54 - len(full_hand) - 1)
+
+            # 2) 全遮挡 2.5 秒（< RESET_TIME=4.0）后恢复，同样保持原牌局
+            now += 0.5
+            self.feed([], [])
+            now += 2.0
+            self.feed([], [])
+            self.assertFalse(self.tracker.awaiting_next_round)
+            for _ in range(2):
+                now += 0.3
+                self.feed([], full_hand)
+            self.assertFalse(self.tracker.round_rolled_over)
+            self.assertEqual(self.tracker.show_cards["left"], [["K"]])
+
+    def test_hand_only_hand_anomaly_rolls_over_and_deducts_immediately(self) -> None:
+        """仅手牌模式下牌面换血 ≥4 张或残局跳新局，直接热切换重开并当帧扣除新手牌。"""
+        now = 0.0
+        with patch("core.games.doudizhu.monotonic", side_effect=lambda: now):
+            self.tracker = DoudizhuTracker(
+                config=AppConfig(frame_length=2, debug_mode=False, opening_trigger="hand_only", reset_time=3.0)
+            )
+            # 场景一：3 4 5 6 7 8（6 张）→ 10 10 Q K（4 张，总张数变少但新增 4 张异牌）
+            for _ in range(2):
+                now += 0.3
+                self.feed([], ["3", "4", "5", "6", "7", "8"], left_play=["2"])
+            self.assertEqual(self.tracker.show_cards["left"], [["2"]])
+            self.assertEqual(sum(self.tracker.remain_cards.values()), 54 - 6 - 1)
+
+            now += 0.5
+            self.feed([], ["10", "10", "Q", "K"])
+            # 仅 1 帧未满 FRAME_LENGTH=2，不提前重开
+            self.assertFalse(self.tracker.round_rolled_over)
+            now += 0.5
+            self.feed([], ["10", "10", "Q", "K"])
+            self.assertTrue(self.tracker.round_rolled_over)
+            self.assertEqual(self.tracker.state, settings.STARTED_RECORD_CARD)
+            self.assertEqual(self.tracker.show_cards["left"], [])
+            self.assertEqual(sum(self.tracker.remain_cards.values()), 50)
+            self.assertEqual(self.tracker.remain_cards["10"], 2)
+            self.assertEqual(self.tracker.remain_cards["Q"], 3)
+            self.assertEqual(self.tracker.remain_cards["K"], 3)
+            self.assertEqual(self.tracker.remain_cards["3"], 4)
+
+            # 场景二：17 张打到残局只剩 ['3', '7']（超 RESET_TIME），再快速开新一局 17 张（恰好含 3 和 7）
+            self.tracker.reset()
+            for _ in range(2):
+                now += 0.3
+                self.feed([], HAND_17)
+            self.assertEqual(sum(self.tracker.remain_cards.values()), 37)
+            now += 4.0
+            for _ in range(2):
+                now += 0.3
+                self.feed([], ["3", "7"])
+            new_round_hand = ["3", "7", "8", "8", "9", "9", "10", "10", "J", "J", "Q", "Q", "K", "K", "A", "A", "2"]
+            for _ in range(2):
+                now += 0.3
+                self.feed([], new_round_hand)
+            self.assertTrue(self.tracker.round_rolled_over)
+            self.assertEqual(self.tracker.state, settings.STARTED_RECORD_CARD)
+            self.assertEqual(sum(self.tracker.remain_cards.values()), 37)
+            self.assertEqual(self.tracker.remain_cards["4"], 4)
+            self.assertEqual(self.tracker.remain_cards["A"], 2)
+
+    def test_bottom_only_hand_anomaly_resets_to_wait_for_bottom_cards(self) -> None:
+        """仅底牌模式下手牌突变 ≥4 张先重置回 WAIT_BEGIN，必须重新等到新局底牌出现才开局扣牌。"""
+        now = 0.0
+        with patch("core.games.doudizhu.monotonic", side_effect=lambda: now):
+            self.tracker = DoudizhuTracker(
+                config=AppConfig(frame_length=2, debug_mode=False, opening_trigger="bottom_only", reset_time=3.0)
+            )
+            for _ in range(2):
+                now += 0.3
+                self.feed(["A"], ["3", "4", "5", "6", "7", "8"])
+            self.assertEqual(self.tracker.state, settings.STARTED_RECORD_CARD)
+            for _ in range(2):
+                now += 0.3
+                self.feed([], ["3", "4", "5", "6", "7", "8"], left_play=["2"])
+            self.assertEqual(self.tracker.show_cards["left"], [["2"]])
+
+            # 新一局发牌变为 10 10 Q K（此时底牌区为空）
+            for _ in range(2):
+                now += 0.3
+                self.feed([], ["10", "10", "Q", "K"])
+            self.assertTrue(self.tracker.awaiting_next_round)
+            self.assertEqual(self.tracker.state, settings.WAIT_BEGIN)
+            self.assertEqual(sum(self.tracker.remain_cards.values()), 54)
+            self.assertEqual(self.tracker.show_cards["left"], [])
+
+            # 无底牌时绝不直接扣牌
+            for _ in range(3):
+                now += 0.3
+                self.feed([], ["10", "10", "Q", "K"])
+            self.assertEqual(self.tracker.state, settings.WAIT_BEGIN)
+            self.assertEqual(sum(self.tracker.remain_cards.values()), 54)
+
+            # 底牌出现连续满 FRAME_LENGTH 帧后重新开局并扣除新手牌
+            for _ in range(2):
+                now += 0.3
+                self.feed(["K"], ["10", "10", "Q", "K"])
+            self.assertEqual(self.tracker.state, settings.STARTED_RECORD_CARD)
+            self.assertEqual(sum(self.tracker.remain_cards.values()), 50)
+            self.assertEqual(self.tracker.remain_cards["10"], 2)
+
+    def test_hand_anomaly_rules_and_reset_time_options_range(self) -> None:
+        """校验纯函数边界与设置页结束等待时长范围（2.0 秒～8.0 秒）。"""
+        self.assertEqual(count_new_cards(["3", "4", "5", "6", "7", "8"], ["10", "10", "Q", "K"]), 4)
+        self.assertFalse(is_hand_round_anomaly(["3", "4", "5"], [], ["3", "4", "5", "6", "7", "8"]))
+        self.assertTrue(is_hand_round_anomaly(["3", "4", "5"], [], ["3", "4", "5", "6", "7", "8", "9"]))
+        self.assertEqual(RESET_TIME_OPTIONS[0], 2.0)
+        self.assertEqual(RESET_TIME_OPTIONS[-1], 8.0)
 
 
 if __name__ == "__main__":

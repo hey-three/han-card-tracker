@@ -238,17 +238,20 @@ class RoundLifecycleTests(unittest.TestCase):
                 self.assertEqual(sum(self.tracker.remain_cards.values()), 53)
 
     def test_any_nonempty_stable_hand_count_is_accepted_once(self) -> None:
-        """五、十六、十七、二十张均可首次扣牌，之后数量变化不重扣或补扣。"""
+        """五、十六、十七、二十张均可首次扣牌，之后少于四张的新增或出牌减少不重扣或补扣。"""
         for manual in (False, True):
             if manual:
                 self.use_manual_layout()
             for count in (5, 16, 17, 20):
                 with self.subTest(manual=manual, count=count):
                     self.controller.reset()
-                    cards = row(["three"]*4+["four"]*4+["five"]*4+["six"]*4+["seven"]*4, .1, .76)[:count]
+                    pool = row(["three"]*4+["four"]*4+["five"]*4+["six"]*4+["seven"]*4, .1, .76)
+                    cards = pool[:count]
                     self.feed(cards, 4)
                     self.assertEqual(sum(self.tracker.remain_cards.values()), 54-count)
-                    self.feed(self.hand, 6)
+                    # 新增不超过 3 张或手牌减少均不触发补扣或换局重开
+                    minor_change = pool[:min(20, count + 3)] if count < 20 else pool[:17]
+                    self.feed(minor_change, 6)
                     self.assertEqual(sum(self.tracker.remain_cards.values()), 54-count)
 
     def test_hand_only_pipeline_starts_without_bottom_and_expands_superset_hand(self) -> None:

@@ -331,6 +331,7 @@ class BaseCardTracker(ABC):
 
         if self.state == STARTED_RECORD_CARD:
             self.on_recording_frame()
+        if self.state == STARTED_RECORD_CARD:
             self._process_all_played_zones()
 
     def get_cards_number(

@@ -270,6 +270,14 @@ class AutoLayoutAnalyzer:
         self._waiting_reason = reason
         self.last_observation = LayoutObservation(message=f"自动布局：{reason}，已重置，等待新手牌")
 
+    def reset_round_plays(self) -> None:
+        """仅手牌模式热切换新一局时清理旧局出牌锚点与缓存，保留已校准手牌几何。"""
+        self._anchors.clear()
+        self._play_candidates.clear()
+        self._last_visible.clear()
+        self._self_evidence = ()
+        self._evidence_ttl = 0
+
     @property
     def _table_top(self) -> float:
         """由已学习的手牌顶边推导桌面上界先验，不依赖底牌可见性。"""
