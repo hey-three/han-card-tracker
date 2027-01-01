@@ -191,6 +191,11 @@ class CardUI(QMainWindow):
         """返回当前配置管家中的最新不可变配置快照。"""
         return self.config_store.current
 
+    @property
+    def displayed_layout_name(self) -> str:
+        """返回优先体现最新在途切换请求的当前展示布局名。"""
+        return str(self.settings_controller.value_for_display("current_layout", self.layout_name))
+
     # ------------------------------------------------------------------
     # 配置大厅与子对话框生命周期
     # ------------------------------------------------------------------
@@ -359,17 +364,23 @@ class CardUI(QMainWindow):
             self._on_settings_error("布局不存在或只剩最后一个布局。")
             return False
         request = None
-        replacement = self.layout_name
+        replacement = self.displayed_layout_name
         after = self._refresh_open_settings
-        if layout_name == self.layout_name:
+        setting: tuple[str, object] | None = None
+        if layout_name in (self.layout_name, self.displayed_layout_name):
             replacement = next(name for name in names if name != layout_name)
             request = lambda: self.worker.switch_layout(replacement)
             after = lambda: self._apply_layout_selection(replacement)
-        return self.settings_controller.apply(
+            setting = ("current_layout", replacement)
+        applied = self.settings_controller.apply(
             save=lambda: self._delete_saved_layout(layout_name),
             request=request,
             after=after,
+            setting=setting,
         )
+        if applied and request is not None and self.worker.state in ("starting", "ready"):
+            self._refresh_open_settings()
+        return applied
 
     def _delete_saved_layout(self, name: str) -> None:
         """通过统一配置管家删除布局并顺带清理本机参考图缓存。
@@ -561,11 +572,14 @@ class CardUI(QMainWindow):
         except (TypeError, ValueError) as exc:
             self._on_settings_error(f'布局内容无效：{exc}')
             return
-        self.settings_controller.apply(
+        applied = self.settings_controller.apply(
             save=lambda: self.config_store.save_current_layout(layout_name),
             request=lambda: self.worker.switch_layout(layout_name, validated_layout),
             after=lambda: self._apply_layout_selection(layout_name),
+            setting=("current_layout", layout_name),
         )
+        if applied and self.worker.state in ("starting", "ready"):
+            self._refresh_open_settings()
 
     def on_device_changed(self, index: int) -> None:
         """设备切换成功后再保存，并重置记牌显示。
@@ -580,6 +594,7 @@ class CardUI(QMainWindow):
             save=lambda: self.config_store.update_setting("device_choice", device),
             request=lambda: self.worker.switch_device(device),
             after=self._reset_ui_to_total,
+            setting=("device_choice", device),
         )
 
     def on_model_changed(self, index: int) -> None:
@@ -592,11 +607,14 @@ class CardUI(QMainWindow):
         if not 0 <= index < len(models):
             return
         name = models[index]
-        self.settings_controller.apply(
+        applied = self.settings_controller.apply(
             save=lambda: self.config_store.update_setting("yolo_model_name", name),
             request=lambda: self.worker.switch_model(name),
             after=self._reset_ui_to_total,
+            setting=("yolo_model_name", name),
         )
+        if applied and self.worker.state in ("starting", "ready"):
+            self._refresh_open_settings()
 
     def on_layout_reference_limit_changed(self, index: int) -> None:
         """保存每个手动布局保留的参考截图张数，并裁剪超额的旧参考图。

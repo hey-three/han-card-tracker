@@ -180,14 +180,13 @@ class LauncherWindow(QWidget):
         status_layout.setContentsMargins(12, 10, 12, 10)
         status_layout.setSpacing(6)
 
-        status_header = QLabel("识别引擎状态", self.sidebar_status_card)
-        status_header.setObjectName("SettingRowDesc")
-        status_layout.addWidget(status_header)
-
         self.engine_badge = StatusBadge("正在加载模型…", "warning", self.sidebar_status_card)
         status_layout.addWidget(self.engine_badge)
 
-        self.lbl_engine_hint = QLabel("后台已开始预热，配置完成即可秒开", self.sidebar_status_card)
+        self.lbl_engine_hint = QLabel(
+            f"当前模型：{self._config.yolo_model_name or '未选择'}",
+            self.sidebar_status_card,
+        )
         self.lbl_engine_hint.setObjectName("SettingRowDesc")
         self.lbl_engine_hint.setWordWrap(True)
         status_layout.addWidget(self.lbl_engine_hint)
@@ -781,16 +780,21 @@ class LauncherWindow(QWidget):
         self._layout_filter = index
         self._rebuild_layout_cards()
 
-    def _rebuild_layout_cards(self) -> None:
-        """根据当前已保存布局与筛选条件重建首页卡片列表。"""
+    def _rebuild_layout_cards(self, selected_name: str | None = None) -> None:
+        """根据当前已保存布局与筛选条件重建首页卡片列表。
+
+        Args:
+            selected_name: 可选高亮布局名称；省略时优先采用最新在途切换目标。
+        """
         while self.layout_cards_layout.count():
             item = self.layout_cards_layout.takeAt(0)
             widget = item.widget()
             if widget is not None:
                 widget.deleteLater()
 
+        active_name = selected_name or self._owner.displayed_layout_name
         usable = self._config_store.has_usable_layout()
-        current_is_placeholder = self._owner.layout_name == PLACEHOLDER_LAYOUT_NAME
+        current_is_placeholder = active_name == PLACEHOLDER_LAYOUT_NAME
         self.onboarding_banner.setVisible((not usable) or current_is_placeholder)
 
         entries: list[tuple[str, dict]] = []
@@ -818,7 +822,7 @@ class LauncherWindow(QWidget):
                 name=name,
                 mode=mode,
                 window_title=str(cfg.get("window_title", "")),
-                is_selected=(name == self._owner.layout_name),
+                is_selected=(name == active_name),
                 tokens=self._tokens,
                 is_placeholder=(name == PLACEHOLDER_LAYOUT_NAME),
                 parent=self.layout_cards_host,
@@ -834,7 +838,7 @@ class LauncherWindow(QWidget):
         Args:
             layout_name: 被选中的布局名。
         """
-        if layout_name != self._owner.layout_name:
+        if layout_name != self._owner.displayed_layout_name:
             self._owner.on_layout_changed(layout_name)
 
     def _on_layout_card_edit(self, layout_name: str) -> None:
@@ -894,7 +898,7 @@ class LauncherWindow(QWidget):
         """点击右下角「开始记牌 / 返回记牌器」按钮时的校验与流转。"""
         if (not self._tracking_active) and (
             not self._config_store.has_usable_layout()
-            or self._owner.layout_name == PLACEHOLDER_LAYOUT_NAME
+            or self._owner.displayed_layout_name == PLACEHOLDER_LAYOUT_NAME
         ):
             self._switch_page(0)
             self._nav_buttons[0].setChecked(True)
@@ -926,54 +930,70 @@ class LauncherWindow(QWidget):
             state: ``stopped`` / ``starting`` / ``ready`` / ``failed``。
             loading_model: 当前是否处于启动或模型/设备切换加载期。
         """
+        model_name = str(
+            self._owner.settings_controller.value_for_display(
+                "yolo_model_name",
+                self._config.yolo_model_name,
+            )
+            or "未选择"
+        )
+        self.lbl_engine_hint.setText(f"当前模型：{model_name}")
         if state == "failed":
             self.engine_badge.set_status("服务异常", "danger", self._tokens)
-            self.lbl_engine_hint.setText("推理进程启动或运行异常，可检查模型/设备后点击重启")
+            self.sidebar_status_card.setToolTip("推理进程启动或运行异常，可检查模型/设备后点击重启")
             self.btn_restart_worker.show()
         elif state == "starting" or loading_model:
             self.engine_badge.set_status("正在加载模型…", "warning", self._tokens)
-            self.lbl_engine_hint.setText("后台正在预加载权重（首次转换 ONNX/TRT 稍久）")
+            self.sidebar_status_card.setToolTip("后台正在加载模型（首次转换 ONNX/TRT 可能稍久）")
             self.btn_restart_worker.hide()
         elif state == "ready":
             self.engine_badge.set_status("模型已就绪", "success", self._tokens)
-            self.lbl_engine_hint.setText(f"当前模型：{self._config.yolo_model_name or '未选择'} · 点击右下角即刻记牌")
+            self.sidebar_status_card.setToolTip("")
             self.btn_restart_worker.hide()
         else:
             self.engine_badge.set_status("服务未启动", "neutral", self._tokens)
-            self.lbl_engine_hint.setText("识别引擎已停止")
+            self.sidebar_status_card.setToolTip("识别引擎已停止")
             self.btn_restart_worker.show()
 
     def refresh_layout_list(self, selected_name: str | None = None) -> None:
         """重建首页布局卡片并同步手动检测方式可用性。
 
         Args:
-            selected_name: 可选高亮布局名称（主窗口已维护 ``layout_name``）。
+            selected_name: 可选高亮布局名称；省略时优先采用最新在途切换目标。
         """
-        self._rebuild_layout_cards()
-        cfg = self._config.window_layouts.get(selected_name or self._owner.layout_name, {})
+        active_name = selected_name or self._owner.displayed_layout_name
+        self._rebuild_layout_cards(active_name)
+        cfg = self._config.window_layouts.get(active_name, {})
         self.seg_home_inference.setEnabled(cfg.get("mode", "manual") != "auto")
 
     def refresh_from_settings(self) -> None:
         """将当前已确认的运行设置无副作用地同步到全部五个页面控件。"""
         owner = self._owner
         cfg = self._config
-        self.refresh_layout_list(owner.layout_name)
+        sc = owner.settings_controller
+        self.refresh_layout_list(owner.displayed_layout_name)
 
-        trigger = str(owner.settings_controller.value_for_display("opening_trigger", cfg.opening_trigger))
+        trigger = str(sc.value_for_display("opening_trigger", cfg.opening_trigger))
         trigger_idx = int(trigger == "hand_only")
         for ctrl in self._trigger_mirrors:
             ctrl.set_current_index_silently(trigger_idx)
 
-        self.seg_home_inference.set_current_index_silently(0 if cfg.packed_inference else 1)
+        packed = bool(sc.value_for_display("packed_inference", cfg.packed_inference))
+        self.seg_home_inference.set_current_index_silently(0 if packed else 1)
         self.seg_arrangement.set_current_index_silently(int(cfg.panel_arrangement == "horizontal"))
+        device = str(sc.value_for_display("device_choice", cfg.device_choice))
         self.seg_device.set_current_index_silently(
-            1 if (not self._config_store.cpu_only_build and cfg.device_choice == "cuda") else 0
+            1 if (not self._config_store.cpu_only_build and device == "cuda") else 0
         )
 
-        self._set_combo_safely(self.combo_model, self.combo_model.findText(cfg.yolo_model_name or ""))
+        model_name = str(sc.value_for_display("yolo_model_name", cfg.yolo_model_name) or "")
+        self._set_combo_safely(self.combo_model, self.combo_model.findText(model_name))
         self._set_combo_safely(
             self.combo_confidence,
-            nearest_numeric_index(CONFIDENCE_OPTIONS, float(cfg.yolo_confidence_threshold)),
+            nearest_numeric_index(
+                CONFIDENCE_OPTIONS,
+                float(sc.value_for_display("yolo_confidence_threshold", cfg.yolo_confidence_threshold)),
+            ),
         )
         self._set_combo_safely(
             self.combo_interval,
@@ -981,11 +1001,14 @@ class LauncherWindow(QWidget):
         )
         self._set_combo_safely(
             self.combo_reset_time,
-            nearest_numeric_index(RESET_TIME_OPTIONS, float(cfg.reset_time)),
+            nearest_numeric_index(
+                RESET_TIME_OPTIONS,
+                float(sc.value_for_display("reset_time", cfg.reset_time)),
+            ),
         )
         self._set_combo_safely(
             self.combo_frame_length,
-            self.combo_frame_length.findText(str(cfg.frame_length)),
+            self.combo_frame_length.findText(str(sc.value_for_display("frame_length", cfg.frame_length))),
         )
         self._set_combo_safely(
             self.combo_ref_limit,
@@ -999,12 +1022,14 @@ class LauncherWindow(QWidget):
         for ctrl in self._skip_mirrors:
             ctrl.set_checked_silently(bool(cfg.skip_launcher))
         self.switch_preview.set_checked_silently(bool(owner._preview_requested))
-        self.switch_debug.set_checked_silently(bool(cfg.debug_mode))
+        self.switch_debug.set_checked_silently(bool(sc.value_for_display("debug_mode", cfg.debug_mode)))
         self.switch_diagnostics.set_checked_silently(
-            bool(owner.settings_controller.value_for_display("full_diagnostics", cfg.full_diagnostics))
+            bool(sc.value_for_display("full_diagnostics", cfg.full_diagnostics))
         )
 
-        self.spin_diag_disk.set_value_silently(float(cfg.diagnostic_disk_gib))
+        self.spin_diag_disk.set_value_silently(
+            float(sc.value_for_display("diagnostic_disk_gib", cfg.diagnostic_disk_gib))
+        )
         self.update_worker_status(owner.worker.state, owner.worker.is_loading_model)
 
     @property

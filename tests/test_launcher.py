@@ -169,5 +169,74 @@ class LauncherTests(unittest.TestCase):
         self.assertFalse(self.window._closing)
 
 
+    def test_sidebar_status_card_only_shows_status_badge_and_current_model(self) -> None:
+        """左下角引擎状态卡片精简为模型状态徽章与当前模型名称，不含冗余标题与引导文案。"""
+        from PySide6.QtWidgets import QLabel
+
+        labels = [lbl.text() for lbl in self.launcher.sidebar_status_card.findChildren(QLabel)]
+        self.assertNotIn("识别引擎状态", labels)
+        self.assertFalse(any("即刻记牌" in text or "秒开" in text for text in labels))
+
+        model_name = self.store.current.yolo_model_name or "未选择"
+        self.window.worker._set_state("starting")
+        self.assertEqual(self.launcher.lbl_engine_hint.text(), f"当前模型：{model_name}")
+        self.window.worker._set_state("ready")
+        self.assertEqual(self.launcher.lbl_engine_hint.text(), f"当前模型：{model_name}")
+        self.window.worker._set_state("failed")
+        self.assertEqual(self.launcher.lbl_engine_hint.text(), f"当前模型：{model_name}")
+        self.assertFalse(self.launcher.btn_restart_worker.isHidden())
+
+    def test_can_switch_layout_while_worker_is_starting_and_sync_after_ack(self) -> None:
+        """模型加载未就绪期间点击切换布局应立即刷新选中卡片并排队提交，就绪回执后落盘、失败回滚。"""
+        from ui.widgets.fluent_controls import LayoutPresetCard
+
+        def _selected_cards() -> list[str]:
+            selected: list[str] = []
+            for idx in range(self.launcher.layout_cards_layout.count()):
+                widget = self.launcher.layout_cards_layout.itemAt(idx).widget()
+                if isinstance(widget, LayoutPresetCard) and widget.property("selected") == "true":
+                    selected.append(widget.layout_name)
+            return selected
+
+        self.window.worker._set_state("starting")
+        with patch.object(self.window.worker, "switch_layout", side_effect=[101, 102]) as switch:
+            # 从手动「JJ斗地主」切换到自动「欢乐自动」
+            self.launcher._on_layout_card_selected("欢乐自动")
+            self.assertEqual(switch.call_count, 1)
+            self.assertEqual(self.window.displayed_layout_name, "欢乐自动")
+            self.assertEqual(_selected_cards(), ["欢乐自动"])
+            self.assertFalse(self.launcher.seg_home_inference.isEnabled())
+
+            # 期间触发其他纯 UI 设置刷新时，不能冲掉待确认布局选择
+            self.launcher.switch_skip_footer.setChecked(True)
+            self.assertEqual(_selected_cards(), ["欢乐自动"])
+
+            # 模型仍未就绪时再切回原布局「JJ斗地主」，不得被旧的 confirmed layout_name 误拦截
+            self.launcher._on_layout_card_selected("JJ斗地主")
+            self.assertEqual(switch.call_count, 2)
+            self.assertEqual(self.window.displayed_layout_name, "JJ斗地主")
+            self.assertEqual(_selected_cards(), ["JJ斗地主"])
+            self.assertTrue(self.launcher.seg_home_inference.isEnabled())
+
+            # 较早请求 101 先回执时，因 102 仍在途，界面不得闪回「欢乐自动」
+            self.window.worker.command_completed.emit(101, "switch_layout", True, "")
+            self.assertEqual(_selected_cards(), ["JJ斗地主"])
+
+            # 最终请求 102 回执成功后落盘确认
+            self.window.worker.command_completed.emit(102, "switch_layout", True, "")
+            self.assertEqual(self.window.layout_name, "JJ斗地主")
+            self.assertEqual(read_config(str(self.config_path))["current_layout"], "JJ斗地主")
+
+        # 若在途切换被后端拒绝，则回退到已确认布局
+        with patch.object(self.window.worker, "switch_layout", return_value=103), patch(
+            "ui.windows.tracker_window.QMessageBox.warning",
+        ):
+            self.launcher._on_layout_card_selected("欢乐自动")
+            self.assertEqual(_selected_cards(), ["欢乐自动"])
+            self.window.worker.command_completed.emit(103, "switch_layout", False, "backend rejected")
+            self.assertEqual(_selected_cards(), ["JJ斗地主"])
+            self.assertEqual(self.window.layout_name, "JJ斗地主")
+
+
 if __name__ == "__main__":
     unittest.main()

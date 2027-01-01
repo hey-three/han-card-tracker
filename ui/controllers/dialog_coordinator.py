@@ -133,7 +133,7 @@ class DialogCoordinator:
         if is_widget_alive(editor):
             editor.deleteLater()
         if saved_name and is_widget_alive(host_window) and hasattr(host_window, "refresh_layout_list"):
-            host_window.refresh_layout_list(selected_name=saved_name if apply_saved else owner.layout_name)
+            host_window.refresh_layout_list(selected_name=saved_name if apply_saved else owner.displayed_layout_name)
         if saved_name and apply_saved and not owner._closing:
             owner.on_layout_changed(saved_name)
         if not owner._closing and is_widget_alive(host_window):
@@ -209,11 +209,14 @@ class DialogCoordinator:
         try:
             store = owner.config_store
             config = store.validate_layout({"window_title": title, "mode": "auto", "layout": {}})
-            owner.settings_controller.apply(
+            applied = owner.settings_controller.apply(
                 save=lambda: store.save_window_layout(name, title, {}, mode="auto"),
                 request=lambda: owner.worker.switch_layout(name, config),
                 after=lambda: owner._apply_layout_selection(name),
+                setting=("current_layout", name),
             )
+            if applied and owner.worker.state in ("starting", "ready"):
+                owner._refresh_open_settings()
         except Exception as exc:
             owner._on_settings_error(f"无法创建自动布局: {exc}")
 
