@@ -313,7 +313,11 @@ class LayoutEditorWorkspace(QWidget):
         lbl_win.setObjectName("SettingRowDesc")
         bar.addWidget(lbl_win)
 
-        self.combo_manual_window = FluentComboBox(toolbar_card)
+        self.combo_manual_window = FluentComboBox(
+            toolbar_card,
+            on_before_popup=self._reload_manual_window_titles,
+        )
+        self.combo_manual_window.setPlaceholderText("请选择目标游戏窗口…")
         self.combo_manual_window.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.combo_manual_window.setMinimumContentsLength(14)
         self.combo_manual_window.setSizeAdjustPolicy(
@@ -323,26 +327,24 @@ class LayoutEditorWorkspace(QWidget):
         self.combo_manual_window.currentTextChanged.connect(self._on_manual_target_changed)
         bar.addWidget(self.combo_manual_window, 1)
 
-        self.btn_refresh_manual = QPushButton(" 刷新", toolbar_card)
-        self.btn_refresh_manual.setObjectName("SecondaryButton")
-        self.btn_refresh_manual.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_refresh_manual.setIconSize(QSize(13, 13))
-        self.btn_refresh_manual.clicked.connect(self._reload_manual_window_titles)
-        bar.addWidget(self.btn_refresh_manual)
-
         self.btn_capture = QPushButton(" 截取画面", toolbar_card)
-        self.btn_capture.setObjectName("GhostButton")
+        self.btn_capture.setObjectName("SecondaryButton")
+        self.btn_capture.setAutoDefault(False)
+        self.btn_capture.setDefault(False)
         self.btn_capture.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_capture.setIconSize(QSize(14, 14))
+        self.btn_capture.setToolTip("立即截取一次当前选中的目标游戏窗口画面")
         self.btn_capture.clicked.connect(self._capture_window)
         bar.addWidget(self.btn_capture)
 
         self.btn_floating_capture = QPushButton(" 边玩边采图", toolbar_card)
-        self.btn_floating_capture.setObjectName("SecondaryButton")
+        self.btn_floating_capture.setObjectName("GhostButton")
+        self.btn_floating_capture.setAutoDefault(False)
+        self.btn_floating_capture.setDefault(False)
         self.btn_floating_capture.setCursor(Qt.CursorShape.PointingHandCursor)
         self.btn_floating_capture.setIconSize(QSize(14, 14))
         self.btn_floating_capture.setToolTip(
-            "隐藏配置中心并弹出迷你置顶悬浮条，边打牌边一键采集多张实战参考图，打完再回来画框"
+            "推荐：隐藏配置中心并弹出迷你置顶悬浮条，边打牌边一键采集多张实战参考图，打完再回来画框"
         )
         self.btn_floating_capture.clicked.connect(self.start_floating_capture)
         bar.addWidget(self.btn_floating_capture)
@@ -505,31 +507,25 @@ class LayoutEditorWorkspace(QWidget):
         name_group.addWidget(self.edit_auto_name)
         col.addLayout(name_group)
 
-        # 第二项：目标游戏窗口（在布局名称下方）
+        # 第二项：目标游戏窗口（在布局名称下方，展开下拉框时自动实时扫描窗口）
         win_group = QVBoxLayout()
         win_group.setSpacing(6)
         lbl_auto_win = QLabel("目标游戏窗口", body)
         lbl_auto_win.setObjectName("SettingRowTitle")
         win_group.addWidget(lbl_auto_win)
 
-        win_row = QHBoxLayout()
-        win_row.setSpacing(8)
-        self.combo_auto_window = FluentComboBox(body)
+        self.combo_auto_window = FluentComboBox(
+            body,
+            on_before_popup=self._reload_auto_window_titles,
+        )
+        self.combo_auto_window.setPlaceholderText("请选择目标游戏窗口…")
         self.combo_auto_window.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
         self.combo_auto_window.setMinimumContentsLength(18)
         self.combo_auto_window.setSizeAdjustPolicy(
             FluentComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
         )
         self.combo_auto_window.currentIndexChanged.connect(self._on_auto_window_changed)
-        win_row.addWidget(self.combo_auto_window, 1)
-
-        self.btn_refresh_auto = QPushButton(" 刷新", body)
-        self.btn_refresh_auto.setObjectName("SecondaryButton")
-        self.btn_refresh_auto.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.btn_refresh_auto.setIconSize(QSize(13, 13))
-        self.btn_refresh_auto.clicked.connect(self._reload_auto_window_titles)
-        win_row.addWidget(self.btn_refresh_auto)
-        win_group.addLayout(win_row)
+        win_group.addWidget(self.combo_auto_window)
         col.addLayout(win_group)
 
         card.add_body_widget(body)
@@ -549,10 +545,8 @@ class LayoutEditorWorkspace(QWidget):
         fg = QColor(tokens.text_primary)
         accent = QColor(tokens.accent)
         self.btn_back.setIcon(line_icon("back", fg))
-        self.btn_refresh_manual.setIcon(line_icon("reset", fg))
-        self.btn_refresh_auto.setIcon(line_icon("reset", fg))
-        self.btn_capture.setIcon(line_icon("camera", accent))
-        self.btn_floating_capture.setIcon(line_icon("window", fg))
+        self.btn_capture.setIcon(line_icon("camera", fg))
+        self.btn_floating_capture.setIcon(line_icon("window", accent))
         self.mode_badge.apply_theme(tokens)
         self.progress_badge.apply_theme(tokens)
         if self._floating_bar is not None:
@@ -667,7 +661,7 @@ class LayoutEditorWorkspace(QWidget):
         ))
 
     def _reload_manual_window_titles(self, _checked: bool = False, *, preserve_current: bool = True) -> None:
-        """刷新手动框选的目标窗口列表，保留原选中项。"""
+        """刷新手动框选的目标窗口列表；未选择时保持留空不默认选中。"""
         current = self.combo_manual_window.currentText() if preserve_current else ""
         try:
             titles = self._fetch_visible_titles()
@@ -684,12 +678,14 @@ class LayoutEditorWorkspace(QWidget):
                 self.combo_manual_window.setItemData(idx, title, Qt.ItemDataRole.ToolTipRole)
             if current:
                 self.combo_manual_window.setCurrentText(current)
+            else:
+                self.combo_manual_window.setCurrentIndex(-1)
         finally:
             self.combo_manual_window.blockSignals(False)
         self.combo_manual_window.setToolTip(self.combo_manual_window.currentText())
 
     def _reload_auto_window_titles(self, _checked: bool = False, *, preserve_current: bool = True) -> None:
-        """刷新自动布局的目标窗口列表，保留原选中项。"""
+        """刷新自动布局的目标窗口列表；未选择时保持留空不默认选中。"""
         current = self.combo_auto_window.currentText() if preserve_current else ""
         try:
             titles = self._fetch_visible_titles()
@@ -706,6 +702,8 @@ class LayoutEditorWorkspace(QWidget):
                 self.combo_auto_window.setItemData(idx, title, Qt.ItemDataRole.ToolTipRole)
             if current:
                 self.combo_auto_window.setCurrentText(current)
+            else:
+                self.combo_auto_window.setCurrentIndex(-1)
         finally:
             self.combo_auto_window.blockSignals(False)
         self.combo_auto_window.setToolTip(self.combo_auto_window.currentText())
@@ -756,10 +754,11 @@ class LayoutEditorWorkspace(QWidget):
             self._dirty = True
 
     def _on_manual_window_activated(self, _index: int) -> None:
-        """新建手动布局选定目标窗口后自动截取首张画面。"""
-        if self._editing_layout_name is not None:
+        """用户在手动框选下拉框选定目标窗口后，自动先截取一张画面。"""
+        window_title = self.combo_manual_window.currentText().strip()
+        if not window_title:
             return
-        if self.combo_manual_window.currentText().strip():
+        if self._editing_layout_name is None or window_title != self._captured_window_title:
             self._capture_window()
 
     def _on_manual_target_changed(self, title: str) -> None:
@@ -786,7 +785,8 @@ class LayoutEditorWorkspace(QWidget):
             return
         window_title = self.combo_manual_window.currentText().strip()
         if not window_title:
-            QMessageBox.warning(self, "提示", "请先选择目标游戏窗口")
+            self.combo_manual_window.setFocus()
+            QMessageBox.warning(self, "截图失败", "截图失败，请先选择目标游戏窗口。")
             return
 
         hider = self._ensure_hider()
@@ -850,11 +850,7 @@ class LayoutEditorWorkspace(QWidget):
         window_title = self.combo_manual_window.currentText().strip()
         if not window_title:
             self.combo_manual_window.setFocus()
-            QMessageBox.information(
-                self,
-                "请先选择窗口",
-                "请先在上方选择「目标窗口」（如未列出请先打开游戏并点击「刷新」），再开启边玩边采图。",
-            )
+            QMessageBox.warning(self, "截图失败", "截图失败，请先选择目标游戏窗口。")
             return
         limit = max(1, int(self._config_store.current.layout_reference_limit))
         current_count = len(self._reference_images) if self._captured_window_title == window_title else 0
@@ -1222,7 +1218,7 @@ class LayoutEditorWorkspace(QWidget):
             QMessageBox.information(
                 self,
                 "请先完善配置",
-                "请先在上方选择「目标窗口」（如未列出请先打开游戏窗口并点击「刷新」）。",
+                "请先在上方选择「目标窗口」（如未列出请先打开游戏窗口后重新展开下拉框）。",
             )
             return
         if self._captured_image is None:
@@ -1314,7 +1310,7 @@ class LayoutEditorWorkspace(QWidget):
             QMessageBox.information(
                 self,
                 "请先完善配置",
-                "请先选择「目标游戏窗口」（如未列出请先打开游戏窗口并点击「刷新」）。",
+                "请先选择「目标游戏窗口」（如未列出请先打开游戏窗口后重新展开下拉框）。",
             )
             return
         existing = self._config_store.current.window_layouts.get(name)

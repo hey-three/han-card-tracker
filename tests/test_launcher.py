@@ -397,23 +397,52 @@ class LauncherTests(unittest.TestCase):
         with patch.object(ws, "_window_titles_provider", return_value=["窗口甲", "窗口乙"]):
             self.launcher.btn_new_layout.click()
             self.assertTrue(ws.btn_save.isEnabled())
+            # 新建时不默认选中目标窗口，且「边玩边采图」高亮、「截取画面」不高亮、无冗余刷新按钮
+            self.assertEqual(ws.combo_manual_window.currentIndex(), -1)
+            self.assertEqual(ws.combo_manual_window.currentText(), "")
+            self.assertEqual(ws.combo_auto_window.currentIndex(), -1)
+            self.assertEqual(ws.combo_auto_window.currentText(), "")
+            self.assertEqual(ws.btn_capture.objectName(), "SecondaryButton")
+            self.assertEqual(ws.btn_floating_capture.objectName(), "GhostButton")
+            self.assertFalse(hasattr(ws, "btn_refresh_manual"))
+            self.assertFalse(hasattr(ws, "btn_refresh_auto"))
 
-            # 1) 尚未截图时点击保存：弹出明确提示「请先截取画面」
+            # 0) 未选择目标窗口时直接点「截取画面」或「边玩边采图」均提示截图失败
+            with patch("ui.widgets.layout_workspace.QMessageBox.warning") as warn:
+                ws.btn_capture.click()
+                ws.btn_floating_capture.click()
+                self.assertEqual(warn.call_count, 2)
+                self.assertIn("截图失败", warn.call_args_list[0].args[2])
+                self.assertIn("截图失败", warn.call_args_list[1].args[2])
+
+            # 点开下拉框时自动实时扫描新打开的窗口，且未选择时仍保持留空
+            with patch.object(ws, "_window_titles_provider", return_value=["窗口甲", "窗口乙", "新开斗地主"]):
+                ws.combo_manual_window.showPopup()
+                ws.combo_manual_window.hidePopup()
+            self.assertEqual(
+                [ws.combo_manual_window.itemText(i) for i in range(ws.combo_manual_window.count())],
+                ["窗口甲", "窗口乙", "新开斗地主"],
+            )
+            self.assertEqual(ws.combo_manual_window.currentIndex(), -1)
+
+            # 1) 选中目标窗口但尚未截图时点击保存：弹出明确提示「请先截取画面」
+            ws.combo_manual_window.setCurrentText("窗口甲")
             with patch("ui.widgets.layout_workspace.QMessageBox.information") as info:
                 ws.btn_save.click()
                 info.assert_called_once()
                 self.assertIn("截取画面", info.call_args.args[2])
             self.assertTrue(self.launcher.is_editing_layout)
 
-            # 2) 先截取窗口甲，再切换到窗口乙并再次点击截取画面（回归 _anchor 属性修复）
+            # 2) 用户在下拉框选定窗口甲时自动先截一张图；再切到窗口乙点击截取画面也能正常刷新
             img_a = Image.new("RGB", (800, 450), "blue")
             img_b = Image.new("RGB", (1024, 576), "green")
             with patch(
                 "ui.widgets.layout_workspace.capture_window_by_title",
                 side_effect=[img_a, img_b],
             ) as capture_mock:
-                ws.combo_manual_window.setCurrentText("窗口甲")
-                ws.btn_capture.click()
+                ws.combo_manual_window.setCurrentIndex(0)
+                ws.combo_manual_window.activated.emit(0)
+                self.assertEqual(capture_mock.call_count, 1)
                 self.assertEqual(ws._captured_window_title, "窗口甲")
                 self.assertEqual(ws.canvas.image_size, (800, 450))
 

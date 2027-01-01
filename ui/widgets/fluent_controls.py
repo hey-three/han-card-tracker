@@ -7,7 +7,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 
 from PySide6.QtCore import QRectF, QSize, Qt, Signal
 from PySide6.QtGui import QColor, QLinearGradient, QMouseEvent, QPainter, QPen
@@ -483,15 +483,28 @@ class LayoutPresetCard(QFrame):
 class FluentComboBox(QComboBox):
     """自绘矢量下拉箭头的现代下拉框，避免不同 Windows 主题丢失默认下拉箭头。"""
 
-    def __init__(self, parent: QWidget | None = None) -> None:
+    def __init__(
+        self,
+        parent: QWidget | None = None,
+        *,
+        on_before_popup: Callable[[], None] | None = None,
+    ) -> None:
         """初始化下拉框并设置统一对象名。
 
         Args:
             parent: 可选父控件。
+            on_before_popup: 可选回调，每次展开下拉列表前自动触发（如实时刷新窗口列表）。
         """
         super().__init__(parent)
+        self._on_before_popup = on_before_popup
         self.setObjectName("FluentCombo")
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+
+    def showPopup(self) -> None:
+        """展开下拉框前按需触发刷新回调，确保列表始终反映最新状态。"""
+        if self._on_before_popup is not None:
+            self._on_before_popup()
+        super().showPopup()
 
     def paintEvent(self, event) -> None:
         """先绘制标准样式，再在右侧自绘清晰抗锯齿下拉箭头。
