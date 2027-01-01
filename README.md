@@ -114,6 +114,6 @@ py -3.11 -m venv .venv
 
 ---
 
-仓库采用 [非商业许可协议](LICENSE)（个人学习、研究与日常娱乐可免费使用，未经作者书面同意禁止任何商业用途；商业授权请联系 `3556988585@qq.com`，作者本人保留全部商业化及另行授权权利）；第三方组件、模型与数据遵循各自许可证，使用时请遵守目标软件相关规则。
+仓库采用 [PolyForm Noncommercial License 1.0.0](LICENSE)（个人学习、研究与日常娱乐可免费使用，未经作者书面同意禁止任何商业用途；如需商业授权请联系 `3556988585@qq.com`，作者本人保留全部商业化及另行授权权利）；第三方组件、模型与数据遵循各自许可证，使用时请遵守目标软件相关规则。
 
 [![Star History Chart](https://api.star-history.com/svg?repos=hey-three/han-card-tracker&type=Date)](https://www.star-history.com/#hey-three/han-card-tracker&Date)

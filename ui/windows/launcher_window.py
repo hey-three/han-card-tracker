@@ -395,10 +395,6 @@ class LauncherWindow(QWidget):
         self.seg_layout_filter.index_changed.connect(self._on_filter_changed)
         toolbar.addWidget(self.seg_layout_filter)
         toolbar.addStretch(1)
-
-        lbl_filter_hint = QLabel("点击卡片切换 · 点右侧图标页内编辑", page)
-        lbl_filter_hint.setObjectName("SettingRowDesc")
-        toolbar.addWidget(lbl_filter_hint)
         layout.addLayout(toolbar)
 
         # 卡片式布局列表容器

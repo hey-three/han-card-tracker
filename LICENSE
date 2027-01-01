@@ -1,62 +1,112 @@
-Han Card Tracker 非商业许可协议（Non-Commercial License）
+Required Notice: Copyright (c) 2026 Fan Jiang (https://github.com/hey-three/han-card-tracker)
 
-Copyright (c) 2026 Fan Jiang (hey-three)
-Project URL: https://github.com/hey-three/han-card-tracker
-Contact / Commercial Licensing: 3556988585@qq.com
+PolyForm Noncommercial License 1.0.0
 
-======================================================================
-一、授权范围（个人与非商业用途免费使用）
-======================================================================
-在遵守本协议全部条款的前提下，版权所有者（作者）授予您一项全球范围、免费、非独占、不可转让、不可再许可的许可，允许您仅出于【非商业目的】使用、复制、研究、修改及以非商业方式再分发本软件及其源代码（例如：个人日常娱乐、个人学习研究、非营利教学或技术交流）。
+<https://polyformproject.org/licenses/noncommercial/1.0.0>
 
-再分发本软件或其修改版本时，您必须：
-1. 完整保留本版权声明、本许可协议全文及原作者项目出处；
-2. 明确标明您所做的修改内容，不得冒充原作者或官方发布版本。
+## Acceptance
 
-======================================================================
-二、商业用途限制（未经作者书面授权禁止商用）
-======================================================================
-未经版权所有者（作者）事先明确书面授权，禁止将本软件、其全部或部分源代码、构建产物、衍生作品或打包版本用于任何【商业目的】，包括但不限于：
-1. 直接或间接出售、出租、有偿分发本软件或包含本软件的产品/安装包；
-2. 以会员订阅、卡密、付费解锁、广告变现、引流收费、代部署或付费技术支持等形式通过本软件获取直接或间接经济收益；
-3. 将本软件集成、捆绑或嵌入任何商业软件、商业服务、付费工具箱或企业内部营利性业务流程中；
-4. 去除、替换或篡改本软件中的版权标识、作者信息或本许可协议后进行二次包装分发。
+In order to get any license under these terms, you must agree to them as both
+strict obligations and conditions to all your licenses.
 
-如需将本软件用于上述任何商业用途，请先联系作者获取单独的书面商业授权：
-联系邮箱：3556988585@qq.com
+## Copyright License
 
-======================================================================
-三、版权所有者保留的权利
-======================================================================
-本许可协议仅约束第三方被许可人。版权所有者（作者）始终保留对本软件的全部著作权与完整所有权，不受本协议的非商业条款限制，有权自行将本软件用于任何商业用途、发布闭源或付费版本、以及向他人另行授予商业许可。
+The licensor grants you a copyright license for the software to do everything
+you might do with the software that would otherwise infringe the licensor's
+copyright in it for any permitted purpose. However, you may only distribute
+the software according to Distribution License and make changes or new works
+based on the software according to Changes and New Works License.
 
-======================================================================
-四、第三方组件说明
-======================================================================
-本软件所依赖的第三方开源库、运行时组件及预训练模型权重各自遵循其原有许可证，本协议不改变任何第三方组件的许可条款。
+## Distribution License
 
-======================================================================
-五、免责声明（AS-IS）
-======================================================================
-在适用法律允许的最大范围内，本软件按“现状（AS IS）”提供，不附带任何明示或默示的担保，包括但不限于适销性、特定用途适用性及不侵权担保。在任何情况下，作者或版权所有者均不对因使用或无法使用本软件而产生的任何直接、间接、附带、特殊或后果性损害承担责任。使用者应自行遵守目标软件及所在地区的相关法律法规与服务条款。
+The licensor grants you an additional copyright license to distribute copies
+of the software. Your license to distribute covers distributing the software
+with changes and new works permitted by Changes and New Works License.
 
-----------------------------------------------------------------------
-English Summary (For Reference)
-----------------------------------------------------------------------
-Copyright (c) 2026 Fan Jiang. All rights reserved.
+## Notices
 
-1. Non-Commercial Use Only: You are granted a free, non-exclusive,
-   non-transferable license to use, copy, modify, and redistribute this
-   software solely for personal, educational, research, or other
-   strictly non-commercial purposes, provided that you retain this
-   copyright notice and license text intact.
-2. Commercial Use Prohibited Without Permission: Any commercial use,
-   sale, monetization, paid redistribution, or integration into a
-   commercial product or service is strictly prohibited without prior
-   written authorization from the copyright holder (3556988585@qq.com).
-3. Author Rights Reserved: The copyright holder retains full ownership
-   and unrestricted rights to commercialize, sell, or dual-license this
-   software under separate commercial terms.
-4. Disclaimer: THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
-   ANY KIND, EXPRESS OR IMPLIED. IN NO EVENT SHALL THE AUTHOR BE LIABLE
-   FOR ANY CLAIM, DAMAGES, OR OTHER LIABILITY ARISING FROM THE SOFTWARE.
+You must ensure that anyone who gets a copy of any part of the software from
+you also gets a copy of these terms or the URL for them above, as well as
+copies of any plain-text lines beginning with `Required Notice:` that the
+licensor provided with the software. For example:
+
+> Required Notice: Copyright Yoyodyne, Inc. (http://example.com)
+
+## Changes and New Works License
+
+The licensor grants you an additional copyright license to make changes and
+new works based on the software for any permitted purpose.
+
+## Patent License
+
+The licensor grants you a patent license for the software that covers patent
+claims the licensor can license, or becomes able to license, that you would
+infringe by using the software.
+
+## Noncommercial Purposes
+
+Any noncommercial purpose is a permitted purpose.
+
+## Personal Uses
+
+Personal use for research, experiment, and testing for the benefit of public
+knowledge, personal study, private entertainment, hobby projects, amateur
+pursuits, or religious observance, without any anticipated commercial
+application, is use for a permitted purpose.
+
+## Noncommercial Organizations
+
+Use by any charitable organization, educational institution, public research
+organization, public safety or health organization, environmental protection
+organization, or government institution is use for a permitted purpose
+regardless of the source of funding or obligations resulting from the funding.
+
+## Fair Use
+
+These terms do not restrict any fair use or other exception to copyright that
+is available under law.
+
+## No Other Rights
+
+These terms do not grant any other licenses, explicit or implied. In
+particular, they do not grant any trademark, trade name, or service mark
+rights.
+
+## Patent Defense
+
+Your patent license ends immediately if you initiate a patent lawsuit against
+anyone alleging that the software infringes a patent.
+
+## Violations
+
+The first time you are notified in writing that you have violated any of these
+terms, or done anything with the software not covered by your licenses, your
+licenses can nonetheless continue if you come into full compliance with these
+terms, and take practical steps to correct past violations, within 32 days of
+receiving notice. Otherwise, all your licenses end immediately.
+
+## No Liability
+
+***As far as the law allows, the software comes as is, without any warranty,
+and the licensor will not be liable to you for any damages arising out of
+these terms or the use or inability to use the software, to the extent
+permitted by law, even if advised of the possibility of such damages.***
+
+## Definitions
+
+**The software** means the software the licensor has made available under
+these terms, including any portion of it.
+
+**Your company** means any legal entity, sole proprietorship, or other kind of
+organization that you work for, plus all organizations that have control over,
+are under the control of, or are under common control with that organization.
+
+**Control** means ownership of substantially all the assets of an entity, or
+the power to direct its management and policies by vote, contract, or
+otherwise. Control can be direct or indirect.
+
+**Your licenses** are all the licenses granted to you for the software under
+these terms.
+
+**Use** means anything you do with the software requiring one of your
+licenses.

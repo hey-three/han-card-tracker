@@ -6,7 +6,7 @@ detect_interval_sec: 0.25
 device_choice: cpu
 frame_length: 3
 little_joker_shown: 🃟
-reset_time: 2.0
+reset_time: 4.0
 show_current_screenshot: false
 show_played_cards: true
 show_timing: true
