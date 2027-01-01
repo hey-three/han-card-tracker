@@ -209,7 +209,7 @@ class DiagnosticRecorder:
         self._lock = Lock()
         self._thread: Thread | None = None
         self._stop = Event()
-        self._queue: Queue[tuple[bytes, dict[str, Image.Image], int]] = Queue(self.limits.frames)
+        self._queue: Queue[tuple[int, bytes, dict[str, Image.Image], int]] = Queue(self.limits.frames)
         self._pending_bytes = self._pending_frames = self._saved = 0
         self._state = 'off'
         self._reason = ''
@@ -354,17 +354,25 @@ class DiagnosticRecorder:
             可记录帧；关闭或积压时为None。
         """
         self.frame_id += 1
+        gap_paused_reason: str | None = None
         with self._lock:
             if self._state == 'backpressure':
-                self._note_gap_locked(self.frame_id, self._reason)
+                if self._note_gap_locked(self.frame_id, self._reason):
+                    gap_paused_reason = self._reason
+                else:
+                    return None
+            elif self._state not in ('starting', 'recording'):
                 return None
-            if self._state not in ('starting', 'recording'):
-                return None
-            memory_full = self._pending_bytes+65536 > self.limits.memory
-            full = self._pending_frames >= self.limits.frames or memory_full
-            if not full:
-                self._pending_frames += 1
-                self._pending_bytes += 65536
+            else:
+                memory_full = self._pending_bytes+65536 > self.limits.memory
+                full = self._pending_frames >= self.limits.frames or memory_full
+                if not full:
+                    self._pending_frames += 1
+                    self._pending_bytes += 65536
+        if gap_paused_reason is not None:
+            self.daily.write('diagnostics_paused', reason=gap_paused_reason, first_missing_frame=self.frame_id)
+            self._emit()
+            return None
         if full:
             reason = 'memory_limit: 诊断快照达到内存预算，识别继续' if memory_full else 'queue_full: 保存队列积压，识别继续，详细记录已暂停'
             self._defer(reason, self.frame_id, 65536)
@@ -402,34 +410,39 @@ class DiagnosticRecorder:
             frame: 已预留名额并冻结的帧。
             data: 不再修改的JSON。
         """
+        frame_id = cast(int, frame.payload['frame_id'])
         with self._lock:
             accepted = self._state in ('starting', 'recording', 'backpressure')
             if accepted:
-                self._queue.put_nowait((data, dict(frame.images), frame.reserved))
+                self._queue.put_nowait((frame_id, data, dict(frame.images), frame.reserved))
                 frame.images.clear()
                 frame.cancelled = True
         if not accepted:
             frame.cancel()
 
-    def _note_gap_locked(self, number: int, reason: str) -> None:
+    def _note_gap_locked(self, number: int, reason: str) -> bool:
         """在状态锁内记录连续缺帧区间，后台负责写入会话索引。
 
         Args:
             number: 本次未完整接收的检测帧号。
             reason: 队列或内存压力原因。
+
+        Returns:
+            达到缺帧元数据上限并触发暂停时返回 True，否则返回 False。
         """
         self._dropped_frames += 1
         self._first_missing = number if self._first_missing is None else min(self._first_missing, number)
         if self._pending_gaps and self._pending_gaps[-1]['last_frame'] == number-1:
             self._pending_gaps[-1]['last_frame'] = number
-        else:
-            if len(self._pending_gaps) >= 128:
-                self._state, self._reason = 'paused', 'gap_metadata_limit: 缺帧索引无法及时写入，请处理保存故障后重开'
-                self._stop.set()
-                return
-            gap: dict[str, object] = {'first_frame': number, 'last_frame': number, 'reason': reason}
-            self._pending_gaps.append(gap)
-            self._recent_gaps.append(gap)
+            return False
+        if len(self._pending_gaps) >= 128:
+            self._state, self._reason = 'paused', 'gap_metadata_limit: 缺帧索引无法及时写入，请处理保存故障后重开'
+            self._stop.set()
+            return True
+        gap: dict[str, object] = {'first_frame': number, 'last_frame': number, 'reason': reason}
+        self._pending_gaps.append(gap)
+        self._recent_gaps.append(gap)
+        return False
 
     def _defer(self, reason: str, number: int, required: int) -> None:
         """只暂缓诊断采样；不停止写者或等待磁盘，识别照常继续。
@@ -439,12 +452,18 @@ class DiagnosticRecorder:
             number: 首个被跳过的帧号。
             required: 恢复后需能容纳的一整帧估计字节。
         """
+        gap_paused_reason: str | None = None
         with self._lock:
             if self._state not in ('starting', 'recording', 'backpressure'):
                 return
             self._state, self._reason = 'backpressure', reason
             self._resume_required = required
-            self._note_gap_locked(number, reason)
+            if self._note_gap_locked(number, reason):
+                gap_paused_reason = self._reason
+        if gap_paused_reason is not None:
+            self.daily.write('diagnostics_paused', reason=gap_paused_reason, first_missing_frame=number)
+            self._emit()
+            return
         self.daily.write('diagnostics_backpressure', reason=reason, first_skipped_frame=number)
         self._emit()
         self._try_resume()
@@ -479,10 +498,11 @@ class DiagnosticRecorder:
         with self._lock:
             resumed = (self._state == 'backpressure' and self._pending_frames <= self.limits.frames//2
                        and self._pending_bytes+self._resume_required <= self.limits.memory)
+            dropped = self._dropped_frames
             if resumed:
                 self._state, self._reason = 'recording', ''
         if resumed:
-            self.daily.write('diagnostics_resumed', dropped_frames=self.status()['dropped_frames'])
+            self.daily.write('diagnostics_resumed', dropped_frames=dropped)
             self._emit()
 
     def pause(self, reason: str, missing: int | None = None) -> None:
@@ -537,10 +557,10 @@ class DiagnosticRecorder:
             while not self._stop.is_set() or not self._queue.empty():
                 with self._lock:
                     quota = self.limits.disk
-                if storage.quota != quota:
+                if not failed and storage.quota != quota:
                     storage.set_quota(quota)
                 try:
-                    data, images, reserved = self._queue.get(timeout=.05)
+                    frame_id, data, images, reserved = self._queue.get(timeout=.05)
                 except Empty:
                     if not failed:
                         self._flush_rounds(storage)
@@ -548,13 +568,13 @@ class DiagnosticRecorder:
                     continue
                 try:
                     if not failed:
-                        self._flush_rounds(storage, json.loads(data)['frame_id'])
+                        self._flush_rounds(storage, frame_id)
                         storage.write_frame(data, images)
                         with self._lock:
                             self._saved += 1
                 except Exception:
                     failed = True
-                    self.pause('write_failed: '+traceback.format_exc(), json.loads(data)['frame_id'])
+                    self.pause('write_failed: '+traceback.format_exc(), frame_id)
                 finally:
                     for image in images.values():
                         image.close()
@@ -571,7 +591,7 @@ class DiagnosticRecorder:
             # 初始化失败也必须释放已接受的快照。
             while True:
                 try:
-                    _, images, reserved = self._queue.get_nowait()
+                    _, _, images, reserved = self._queue.get_nowait()
                 except Empty:
                     break
                 for image in images.values():

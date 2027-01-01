@@ -213,6 +213,22 @@ class ControllerTests(unittest.TestCase):
         self.assertIs(self.controller.tracker, previous)
         previous.reset.assert_not_called()
 
+    def test_switching_to_hand_only_in_wait_begin_unlocks_hand_cleared_gate(self) -> None:
+        """仅底牌手牌突变换局后立即热切为仅手牌时，应复位等待空手牌门锁并允许新局直接稳定开局。"""
+        from core.games.doudizhu import DoudizhuTracker
+
+        tracker = DoudizhuTracker(config=self.store.current)
+        self.controller.tracker = tracker
+        tracker.begin_waiting("anomaly")
+        self.assertFalse(tracker._hand_cleared_for_next_round)
+
+        self.controller.update_settings({"OPENING_TRIGGER": "hand_only", "FRAME_LENGTH": 1})
+        self.assertTrue(tracker._hand_cleared_for_next_round)
+
+        tracker.get_cards_number({"player_hand": ["3", "4", "5"]}, 1.0, known_regions={"player_hand"})
+        self.assertEqual(tracker.state, settings.STARTED_RECORD_CARD)
+        self.assertEqual(tracker.remain_cards["3"], 3)
+
 
 if __name__ == "__main__":
     unittest.main()

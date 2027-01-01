@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from copy import deepcopy
 from typing import TYPE_CHECKING, cast
 import time
 import traceback
@@ -35,6 +34,14 @@ from core.vision.screen_capture import ScreenCapture
 
 if TYPE_CHECKING:
     from core.vision.yolo_inferencer import YoloInferencer
+
+_JOKER_LABELS: frozenset[str] = frozenset(
+    label for label, card in settings.YOLO_TO_CARD_MAPPING.items() if card in ("大", "小")
+)
+_JACK_LABELS: frozenset[str] = frozenset(
+    label for label, card in settings.YOLO_TO_CARD_MAPPING.items() if card == "J"
+)
+_PLAYED_ZONE_KEYS: frozenset[str] = frozenset(z["key"] for z in settings.PLAYED_ZONES)
 
 
 class GameController:
@@ -275,8 +282,8 @@ class GameController:
         self.last_screenshot_regions = {}
         raw_result: object | None
         yolo_ms: float
-        joker_labels = {label for label, card in settings.YOLO_TO_CARD_MAPPING.items() if card in ('大', '小')}
-        jack_labels = {label for label, card in settings.YOLO_TO_CARD_MAPPING.items() if card == 'J'}
+        joker_labels = _JOKER_LABELS
+        jack_labels = _JACK_LABELS
         full_label = '自动布局整图' if isinstance(self.layout_analyzer, AutoLayoutAnalyzer) else '手动布局原图'
         names: list[str] = []
         self.packed_pipeline.last_filtered_in_pipeline = False
@@ -628,6 +635,7 @@ class GameController:
         if "OPENING_TRIGGER" in updates and isinstance(self.tracker, DoudizhuTracker):
             if self.tracker.state == settings.WAIT_BEGIN:
                 self.tracker._bottom_start_frames = 0
+                self.tracker._hand_cleared_for_next_round = True
         if "PACKED_INFERENCE" in updates:
             self.packed_pipeline = PackedPipeline()
         if hasattr(self.yolo_inferencer, "apply_config"):
@@ -692,5 +700,4 @@ class GameController:
         Returns:
             dict[str, list[list[str]]]: 格式化后的 zone_cards。
         """
-        zone_keys = {z["key"] for z in settings.PLAYED_ZONES}
-        return {k: v for k, v in show_cards.items() if k in zone_keys}
+        return {k: v for k, v in show_cards.items() if k in _PLAYED_ZONE_KEYS}

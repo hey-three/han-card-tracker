@@ -84,7 +84,7 @@ def main() -> None:
                              "tiles": [{"source": t.source, "destination": t.bounds} for t in plan.tiles]}
             if canvas == PACKED_INPUT_SIZE:
                 x = 16+index*784
-                draw.text((x, 70), "已扣手牌：三家出牌＋底牌" if recording else "尚未扣手牌：底牌＋本家手牌", font=font(22), fill="white")
+                draw.text((x, 70), "已扣手牌：本家手牌＋三家出牌" if recording else "尚未扣手牌：底牌＋本家手牌", font=font(22), fill="white")
                 overview.paste(rendered, (x, 110))
                 draw.text((x, 606), f"完整保留所选区 · {len(plan.tiles)} 裁片 · 留白 {plan_metrics(plan)['padding_fraction']:.2%}",
                           font=font(20), fill="#b8cad6")

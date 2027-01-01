@@ -116,3 +116,46 @@ class LayoutReferenceStoreTests(unittest.TestCase):
         self.assertEqual([img.getpixel((0, 0))[0] for img in kept], [60, 80, 100, 120, 140])
         delete_reference_images('甲', config_store=self.store)
         self.assertEqual(load_reference_images('甲', 'Game', config_store=self.store), [])
+
+    def test_transient_windows_lock_retries_replace_and_succeeds(self) -> None:
+        """Windows 杀软短暂占用参考图文件时自动重试替换并成功保存。"""
+        import os
+
+        real_replace = os.replace
+        remaining = {'count': 2}
+
+        def flaky_replace(src, dst) -> None:
+            if remaining['count'] > 0:
+                remaining['count'] -= 1
+                err = PermissionError('locked by scanner')
+                err.winerror = 32
+                raise err
+            real_replace(src, dst)
+
+        with patch('utils.layout_editor.reference_store.os.replace', side_effect=flaky_replace), \
+                patch('utils.layout_editor.reference_store.time.sleep') as sleep:
+            save_reference_image('甲', 'Game', Image.new('RGB', (30, 20), (7, 8, 9)), config_store=self.store)
+        self.assertEqual(sleep.call_count, 2)
+        loaded = load_reference_images('甲', 'Game', config_store=self.store)
+        self.assertEqual(len(loaded), 1)
+        self.assertEqual(loaded[0].getpixel((0, 0)), (7, 8, 9))
+
+    def test_load_reference_image_and_limited_load_decode_only_tail_files(self) -> None:
+        """仅取最新 1 张或小于总数的张数时，只倒序解码尾部必需文件，不白解码多余旧图。"""
+        from utils.layout_editor import reference_store
+
+        imgs = [Image.new('RGB', (20, 20), (i * 25, 0, 0)) for i in range(6)]
+        save_reference_images('甲', 'Game', imgs, max_count=6, config_store=self.store)
+
+        real_read = reference_store._read_reference_file
+        with patch.object(reference_store, '_read_reference_file', wraps=real_read) as spy:
+            latest = load_reference_image('甲', 'Game', config_store=self.store)
+        self.assertIsNotNone(latest)
+        assert latest is not None
+        self.assertEqual(latest.getpixel((0, 0)), (125, 0, 0))
+        self.assertEqual(spy.call_count, 1)
+
+        with patch.object(reference_store, '_read_reference_file', wraps=real_read) as spy2:
+            tail_two = load_reference_images('甲', 'Game', max_count=2, config_store=self.store)
+        self.assertEqual([img.getpixel((0, 0))[0] for img in tail_two], [100, 125])
+        self.assertEqual(spy2.call_count, 2)

@@ -186,7 +186,14 @@ class BaseCardTracker(ABC):
         if len(lst) < max(1, int(self._config.frame_length)):
             return False
 
-        signature = Counter(lst[-1])
+        target = lst[-1]
+        target_len = len(target)
+        if target_len == 0:
+            return all(len(frame) == 0 for frame in lst[:-1])
+        if any(len(frame) != target_len for frame in lst[:-1]):
+            return False
+
+        signature = Counter(target)
         return all(Counter(frame) == signature for frame in lst[:-1])
 
     def _delete_played_cards(self, lst: list[str]) -> None:

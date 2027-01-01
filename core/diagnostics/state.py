@@ -13,12 +13,15 @@ def tracker_snapshot(tracker: BaseCardTracker) -> dict[str, object]:
     Args:
         tracker: 当前斗地主跟踪器。
     Returns:
-        状态、牌数、历史、确认缓存及底牌结束累计。
+        状态、牌数、历史、确认缓存、开局触发模式及空区结束累计。
     """
+    cfg = getattr(tracker, '_config', None)
     return {'state': tracker.state, 'remain_cards': dict(tracker.remain_cards),
             'show_cards': deepcopy(tracker.show_cards), 'frame_caches': deepcopy(tracker.frame_caches),
             'has_found_empty': dict(tracker.has_found_empty),
             'initial_hand': list(getattr(tracker, '_initial_hand', [])),
+            'opening_trigger': getattr(cfg, 'opening_trigger', 'bottom_only'),
+            'hand_confirm_progress': getattr(tracker, 'hand_confirm_progress', 0),
             'bottom_visible': getattr(tracker, '_bottom_visible', False),
             'bottom_start_frames': getattr(tracker, '_bottom_start_frames', 0),
             'empty_frames': getattr(tracker, '_empty_frames', 0),
@@ -29,7 +32,7 @@ def tracker_snapshot(tracker: BaseCardTracker) -> dict[str, object]:
 
 def decision_reasons(before: dict[str, object], after: dict[str, object], data: dict[str, list[str]],
                      known: list[str], valid: bool, required: int) -> list[dict[str, object]]:
-    """按牌点多重集解释实际确认进度，不因显示换行误报待确认，不决定扣牌。
+    """按当前开局模式、阶段与牌点多重集解释实际确认进度，不决定扣牌。
 
     Args:
         before: 更新前快照。
@@ -39,20 +42,29 @@ def decision_reasons(before: dict[str, object], after: dict[str, object], data: 
         valid: 最终模型结果是否有效。
         required: 当前确认阈值。
     Returns:
-        明确区分未知、底牌门禁、待确认、重复显示及实际状态变化的记录。
+        明确区分未知、当前模式开局门禁、待确认、重复显示及实际状态变化的记录。
     """
     result: list[dict[str, object]] = []
     if not valid:
         return [{'code': 'result_unknown'}]
-    if 'landlord_cards' not in known:
-        result.append({'code': 'bottom_region_unknown'})
-    elif not data.get('landlord_cards'):
-        result.append({'code': 'bottom_missing_pause', 'empty_frames': after['empty_frames']})
+    trigger = str(after.get('opening_trigger', before.get('opening_trigger', 'bottom_only')))
+    needs_bottom_gate = trigger != 'hand_only' and after['state'] != 2
+    if needs_bottom_gate:
+        if 'landlord_cards' not in known:
+            result.append({'code': 'bottom_region_unknown'})
+        elif not data.get('landlord_cards'):
+            result.append({'code': 'bottom_missing_pause', 'empty_frames': after['empty_frames']})
     if before['state'] == 0 and after['state'] != 0:
         result.append({'code': 'game_started'})
-    elif after['state'] == 0 and data.get('landlord_cards') and 'landlord_cards' in known:
-        result.append({'code': 'bottom_start_pending', 'observed': after.get('bottom_start_frames', 0),
-                       'required': required})
+    elif after['state'] == 0:
+        if trigger == 'hand_only':
+            if data.get('player_hand') and 'player_hand' in known:
+                result.append({'code': 'hand_start_pending',
+                               'observed': after.get('hand_confirm_progress', 0),
+                               'required': required})
+        elif data.get('landlord_cards') and 'landlord_cards' in known:
+            result.append({'code': 'bottom_start_pending', 'observed': after.get('bottom_start_frames', 0),
+                           'required': required})
     if before['state'] != 2 and after['state'] == 2:
         result.append({'code': 'initial_hand_deducted', 'cards': after['initial_hand']})
     elif before['state'] == 2 and after['state'] == 2 and before.get('initial_hand') != after.get('initial_hand'):
@@ -83,6 +95,6 @@ def decision_reasons(before: dict[str, object], after: dict[str, object], data: 
         if consecutive < required:
             result.append({'code': 'confirmation_pending', 'region': key, 'cards': cards,
                            'consecutive': consecutive, 'required': required})
-        elif before['show_cards'] == after['show_cards'] and before['state'] == 2 and after['bottom_visible']:
+        elif before['show_cards'] == after['show_cards'] and before['state'] == 2:
             result.append({'code': 'stable_display_no_new_play', 'region': key, 'cards': cards})
     return result or [{'code': 'no_state_change'}]

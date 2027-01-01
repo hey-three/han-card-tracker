@@ -533,3 +533,75 @@ class DiagnosticTests(unittest.TestCase):
         for frame in frames[4:]:
             frame.cancel()
         self.assertTrue(recorder.stop(2))
+
+    def test_decision_reasons_respect_hand_only_and_four_region_recording(self) -> None:
+        """仅手牌等待与记牌期四区模式不再误报底牌未知，并正常报告稳定牌面。"""
+        from config.app_config import AppConfig
+
+        tracker = DoudizhuTracker(config=AppConfig(frame_length=3, opening_trigger='hand_only', debug_mode=False))
+        before = tracker_snapshot(tracker)
+        tracker.get_cards_number({'player_hand': ['3', '4', '5']}, 1.0, known_regions={'player_hand'})
+        after = tracker_snapshot(tracker)
+        reasons = decision_reasons(before, after, {'player_hand': ['3', '4', '5']}, ['player_hand'], True, 3)
+        codes = [r['code'] for r in reasons]
+        self.assertNotIn('bottom_region_unknown', codes)
+        self.assertNotIn('bottom_missing_pause', codes)
+        self.assertIn('hand_start_pending', codes)
+
+        for _ in range(2):
+            tracker.get_cards_number({'player_hand': ['3', '4', '5']}, 1.0, known_regions={'player_hand'})
+        four_regions = ['player_hand', 'opponent_left', 'opponent_right', 'player_played']
+        play_frame = {'player_hand': ['3', '4', '5'], 'opponent_left': ['A'], 'opponent_right': [], 'player_played': []}
+        for _ in range(3):
+            tracker.get_cards_number(play_frame, 1.0, known_regions=set(four_regions))
+        before_rec = tracker_snapshot(tracker)
+        tracker.get_cards_number(play_frame, 1.0, known_regions=set(four_regions))
+        after_rec = tracker_snapshot(tracker)
+        rec_reasons = decision_reasons(before_rec, after_rec, play_frame, four_regions, True, 3)
+        rec_codes = [r['code'] for r in rec_reasons]
+        self.assertNotIn('bottom_region_unknown', rec_codes)
+        self.assertNotIn('bottom_missing_pause', rec_codes)
+        self.assertIn('stable_display_no_new_play', rec_codes)
+
+    def test_gap_metadata_limit_emits_pause_notification_and_daily_log(self) -> None:
+        """缺帧元数据满 128 段触发暂停时，必须立即通知界面并写入日常日志。"""
+        notified: list[dict[str, object]] = []
+        recorder = self.recorder()
+        recorder._notify = notified.append
+        with recorder._lock:
+            recorder._state = 'backpressure'
+            recorder._reason = 'queue_full'
+            for idx in range(128):
+                recorder._pending_gaps.append({'first_frame': idx * 2 + 1, 'last_frame': idx * 2 + 1, 'reason': 'queue_full'})
+        recorder.frame_id = 999
+        self.assertIsNone(recorder.begin_frame({}))
+        self.assertEqual(recorder.status()['state'], 'paused')
+        self.assertTrue(any(item['state'] == 'paused' and 'gap_metadata_limit' in str(item['reason']) for item in notified))
+        log_lines = (self.base / 'logs' / 'runtime.jsonl').read_text(encoding='utf-8').splitlines()
+        self.assertTrue(any(json.loads(line).get('event') == 'diagnostics_paused' for line in log_lines))
+
+    def test_failed_writer_skips_quota_update_and_preserves_original_reason(self) -> None:
+        """写盘失败排空队列期间若同时调整磁盘额度，不能覆盖原始写盘病因。"""
+        recorder = self.recorder(DiagnosticLimits(frames=4))
+        quota_called = False
+
+        def fail_quota(storage: SessionStorage, quota: int) -> None:
+            nonlocal quota_called
+            quota_called = True
+            raise OSError('unexpected quota failure')
+
+        def fail_first_and_change_quota(storage: SessionStorage, data: bytes, images: dict[str, Image.Image]) -> None:
+            recorder.set_disk_limit(512 * 1024)
+            raise OSError('primary disk write error')
+
+        with patch.object(SessionStorage, 'write_frame', fail_first_and_change_quota), \
+                patch.object(SessionStorage, 'set_quota', fail_quota):
+            recorder.set_enabled(True)
+            f1 = self.frame(recorder)
+            f2 = self.frame(recorder)
+            f1.finish({})
+            f2.finish({})
+            self.assertTrue(recorder.stop(2))
+        self.assertFalse(quota_called)
+        self.assertEqual(recorder.status()['state'], 'paused')
+        self.assertIn('primary disk write error', str(recorder.status()['reason']))

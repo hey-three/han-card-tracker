@@ -161,10 +161,15 @@ def is_hand_round_anomaly(
         raise ValueError("threshold 必须为正整数")
     if not previous_hand or not current_hand:
         return False
-    if count_new_cards(previous_hand, current_hand) < threshold:
+    prev_counts = Counter(previous_hand)
+    curr_counts = Counter(current_hand)
+    if sum((curr_counts - prev_counts).values()) < threshold:
         return False
-    envelope = build_hand_window_envelope([*window_history, Counter(previous_hand)])
-    return count_new_cards(envelope, current_hand) >= threshold
+    envelope = build_hand_window_envelope(window_history)
+    for rank, count in prev_counts.items():
+        if count > envelope[rank]:
+            envelope[rank] = count
+    return sum((curr_counts - envelope).values()) >= threshold
 
 
 def is_valid_doudizhu_play(cards: Sequence[str]) -> bool:

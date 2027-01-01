@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Sequence
 from time import monotonic
 import time
@@ -59,7 +59,7 @@ class DoudizhuTracker(BaseCardTracker):
         self.round_end_reason = ""
         self._initial_hand: list[str] = []
         self._last_stable_hand: list[str] = []
-        self._hand_history: list[tuple[float, Counter[str]]] = []
+        self._hand_history: deque[tuple[float, Counter[str]]] = deque()
         self._bottom_visible = False
         self._bottom_start_frames = 0
         self._empty_frames = 0
@@ -121,7 +121,7 @@ class DoudizhuTracker(BaseCardTracker):
         self.round_end_reason = ""
         self._initial_hand = []
         self._last_stable_hand = []
-        self._hand_history = []
+        self._hand_history.clear()
         self._hand_cleared_for_next_round = True
         self.interrupt_observation()
         self.no_target_time = time.time()
@@ -140,10 +140,20 @@ class DoudizhuTracker(BaseCardTracker):
         self.round_end_reason = reason
         self._initial_hand = []
         self._last_stable_hand = []
-        self._hand_history = []
+        self._hand_history.clear()
         self._hand_cleared_for_next_round = had_empty_end
         self.interrupt_observation()
         self.no_target_time = time.time()
+
+    def _trim_hand_history(self, now: float) -> None:
+        """从队头弹出早于 ``RESET_TIME`` 滑动窗口的过期手牌快照。
+
+        Args:
+            now: 当前单调时钟秒数。
+        """
+        cutoff = now - self._config.reset_time
+        while self._hand_history and self._hand_history[0][0] < cutoff:
+            self._hand_history.popleft()
 
     def _record_hand_snapshot(self, hand: Sequence[str], now: float | None = None) -> None:
         """记录本帧稳定手牌并按 ``RESET_TIME`` 裁剪滑动时间窗。
@@ -153,8 +163,7 @@ class DoudizhuTracker(BaseCardTracker):
             now: 可选单调时钟秒数；省略时自动读取。
         """
         ts = monotonic() if now is None else now
-        cutoff = ts - self._config.reset_time
-        self._hand_history = [(t, counts) for t, counts in self._hand_history if t >= cutoff]
+        self._trim_hand_history(ts)
         self._hand_history.append((ts, Counter(hand)))
         self._last_stable_hand = list(hand)
 
@@ -167,8 +176,7 @@ class DoudizhuTracker(BaseCardTracker):
         Returns:
             时间窗口内的稳定手牌计数列表。
         """
-        cutoff = now - self._config.reset_time
-        self._hand_history = [(t, counts) for t, counts in self._hand_history if t >= cutoff]
+        self._trim_hand_history(now)
         return [counts for _, counts in self._hand_history]
 
     def _rollover_hand_only_round(self, new_hand: Sequence[str], reason: str, now: float) -> None:
@@ -193,7 +201,7 @@ class DoudizhuTracker(BaseCardTracker):
         self._initial_hand = list(new_hand)
         self._delete_played_cards(self._initial_hand)
         self._last_stable_hand = list(new_hand)
-        self._hand_history = [(now, Counter(new_hand))]
+        self._hand_history = deque([(now, Counter(new_hand))])
         self.frame_caches["player_hand"] = [list(new_hand) for _ in range(self._required_frames())]
 
     def interrupt_observation(self) -> None:
@@ -383,7 +391,7 @@ class DoudizhuTracker(BaseCardTracker):
         self._initial_hand = list(self.frame_caches["player_hand"][-1])
         self._delete_played_cards(self._initial_hand)
         self._last_stable_hand = list(self._initial_hand)
-        self._hand_history = [(monotonic(), Counter(self._initial_hand))]
+        self._hand_history = deque([(monotonic(), Counter(self._initial_hand))])
 
     def on_recording_frame(self) -> None:
         """记牌阶段处理仅手牌真超集增量补扣及纯手牌滑动时间窗换局突变热切换。"""

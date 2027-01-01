@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
+import time
 
 from PIL import Image
 from PIL.PngImagePlugin import PngInfo
@@ -153,6 +154,27 @@ def _read_reference_file(path: Path, layout_name: str, window_title: str) -> Ima
         return image.convert('RGB')
 
 
+def _replace_with_retry(source: Path, target: Path) -> None:
+    """原子替换参考图，遇到 Windows 杀软或索引短暂占用时有界重试。
+
+    Args:
+        source: 已完整写入的临时 PNG 文件路径。
+        target: 目标参考图文件路径。
+
+    Raises:
+        OSError: 非 Windows 短暂占用错误，或重试耗尽后仍无法替换。
+    """
+    delays = (0.02, 0.05, 0.1, 0.2, 0.4)
+    for attempt in range(len(delays) + 1):
+        try:
+            os.replace(source, target)
+            return
+        except OSError as exc:
+            if getattr(exc, 'winerror', None) not in (5, 32, 33) or attempt == len(delays):
+                raise
+            time.sleep(delays[attempt])
+
+
 def _write_reference_file(target: Path, layout_name: str, window_title: str, image: Image.Image) -> None:
     """将单张参考图及身份元数据原子写入指定路径。
 
@@ -185,7 +207,7 @@ def _write_reference_file(target: Path, layout_name: str, window_title: str, ima
         ) as handle:
             temporary = Path(handle.name)
         image.save(temporary, format='PNG', pnginfo=metadata)
-        os.replace(temporary, target)
+        _replace_with_retry(temporary, target)
     finally:
         if temporary is not None:
             try:
@@ -283,11 +305,14 @@ def load_reference_images(
     files = _list_sorted_pngs(directory)
     images: list[Image.Image] = []
     if files:
-        for file_path in files:
+        for file_path in reversed(files):
             loaded = _read_reference_file(file_path, layout_name, window_title)
             if loaded is not None:
                 images.append(loaded)
-        return images[-limit:]
+                if len(images) >= limit:
+                    break
+        images.reverse()
+        return images
 
     legacy = _legacy_reference_path(layout_name, config_store)
     if legacy.is_file():
@@ -318,7 +343,7 @@ def load_reference_image(
         ValueError: 身份为空或缓存元数据损坏。
         OSError: 缓存图像损坏或无法读取。
     """
-    images = load_reference_images(layout_name, window_title, config_store=config_store)
+    images = load_reference_images(layout_name, window_title, max_count=1, config_store=config_store)
     return images[-1] if images else None
 
 
