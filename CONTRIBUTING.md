@@ -16,7 +16,7 @@
 
 ```powershell
 python -X faulthandler -B -m unittest discover -s tests -v
-python -B -m doctest core/frame_packing.py core/square_packing.py core/auto_layout.py
+python -B -m doctest core/packing/frame_packing.py core/packing/square_packing.py core/layout/auto_layout.py core/games/doudizhu_rules.py
 ```
 
 真实模型、GPU、截图链路及打包需单独验证；不得把单元测试、静态图或构建成功描述成完整实战验收。不要仅凭微基准承诺200ms或某模型最准。

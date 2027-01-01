@@ -3,7 +3,7 @@
 from math import ceil, floor
 import unittest
 
-from core.packing.frame_packing import Detection, PackingPlan, Tile
+from core.packing.frame_packing import Detection
 from core.packing.square_packing import make_square_plan, plan_metrics, union_area
 from config import settings
 from core.layout.layout_analyzer import LayoutAnalyzer
