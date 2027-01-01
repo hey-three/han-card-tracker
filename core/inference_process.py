@@ -75,6 +75,7 @@ class InferenceWorker(QObject):
         self._inbox: deque[Response | Exception] = deque()
         self._inbox_lock = Lock()
         self._reader_stop: Event | None = None
+        self._reader_queue: Queue[Response | None] | None = None
         self._reader_thread: Thread | None = None
         self._inbox_ready.connect(self._poll_result, Qt.ConnectionType.QueuedConnection)
         # 保留低频看门狗定时器用于检测子进程无回执静默退出；正常回执由接收线程即时唤醒。
@@ -102,7 +103,7 @@ class InferenceWorker(QObject):
         """从主进程已确认的设置启动服务，失败通过信号报告。"""
         if self.state in ("starting", "ready"):
             return
-        self.stop()
+        self._cleanup_session()
         self._layout_name = self._config_store.current.current_layout or self._layout_name
         self._generation += 1
         self._set_state("starting")
@@ -121,7 +122,7 @@ class InferenceWorker(QObject):
         except Exception as exc:
             self.fail(f"启动推理进程失败: {exc}")
 
-    def _start_reader(self, result_queue: Queue[Response]) -> None:
+    def _start_reader(self, result_queue: Queue[Response | None]) -> None:
         """启动轻量阻塞收件线程，子进程结果到达时即时通过 Qt 信号唤醒主线程。
 
         Args:
@@ -129,6 +130,7 @@ class InferenceWorker(QObject):
         """
         stop_event = Event()
         self._reader_stop = stop_event
+        self._reader_queue = result_queue
         thread = Thread(
             target=self._reader_loop,
             args=(result_queue, stop_event),
@@ -139,20 +141,40 @@ class InferenceWorker(QObject):
         thread.start()
 
     def _stop_reader(self) -> None:
-        """停止收件线程并清空残余内存收件箱。"""
+        """发送退出哨兵即时唤醒并停止收件线程，同时清空残余内存收件箱。"""
         stop_event = self._reader_stop
+        reader_queue = self._reader_queue
         thread = self._reader_thread
         self._reader_stop = None
+        self._reader_queue = None
         self._reader_thread = None
         if stop_event is not None:
             stop_event.set()
+        if reader_queue is not None:
+            try:
+                reader_queue.put_nowait(None)
+            except (OSError, ValueError, queue.Full):
+                pass
         if thread is not None and thread.is_alive():
             thread.join(timeout=0.3)
         with self._inbox_lock:
             self._inbox.clear()
 
-    def _reader_loop(self, result_queue: Queue[Response], stop_event: Event) -> None:
-        """阻塞等待结果队列并在收到消息后立刻向主线程发出唤醒信号。
+    def _emit_inbox_ready(self, stop_event: Event) -> None:
+        """安全唤醒主线程消费收件箱，避免窗口或对象已销毁时后台线程抛出异常。
+
+        Args:
+            stop_event: 当前收件线程的停止标志。
+        """
+        if stop_event.is_set():
+            return
+        try:
+            self._inbox_ready.emit()
+        except RuntimeError:
+            pass
+
+    def _reader_loop(self, result_queue: Queue[Response | None], stop_event: Event) -> None:
+        """阻塞等待结果队列并在收到消息后立刻向主线程发出唤醒信号，零定时空转。
 
         Args:
             result_queue: 绑定的结果队列。
@@ -160,23 +182,21 @@ class InferenceWorker(QObject):
         """
         while not stop_event.is_set():
             try:
-                response = result_queue.get(timeout=0.05)
-            except queue.Empty:
-                continue
+                response = result_queue.get()
             except (OSError, EOFError, ValueError) as exc:
                 if not stop_event.is_set():
                     with self._inbox_lock:
                         self._inbox.append(exc)
-                    self._inbox_ready.emit()
+                    self._emit_inbox_ready(stop_event)
                 break
-            if stop_event.is_set():
+            if response is None or stop_event.is_set():
                 break
             with self._inbox_lock:
                 self._inbox.append(response)
-            self._inbox_ready.emit()
+            self._emit_inbox_ready(stop_event)
 
-    def stop(self) -> None:
-        """停止进程并丢弃会话队列，避免重启消费旧命令。"""
+    def _cleanup_session(self) -> None:
+        """回收当前会话的定时器、收件线程、子进程与跨进程队列，不对外广播状态。"""
         self._poll_timer.stop()
         self._stop_reader()
         self._pending.clear()
@@ -205,11 +225,16 @@ class InferenceWorker(QObject):
                 channel.close()
         self._cmd_queue = None
         self._result_queue = None
+
+    def stop(self) -> None:
+        """停止进程并丢弃会话队列，避免重启消费旧命令。"""
+        self._cleanup_session()
         self._set_state("stopped")
 
     def restart(self) -> None:
-        """重建进程和队列；新的牌局状态从头初始化。"""
-        self.stop()
+        """重建进程和队列；新的牌局状态从头初始化，不中途闪现已停止状态。"""
+        self._cleanup_session()
+        self.state = "stopped"
         self.start()
 
     def is_alive(self) -> bool:
@@ -247,7 +272,12 @@ class InferenceWorker(QObject):
         if invalidate:
             self._generation += 1
         self._next_id += 1
-        command = Command(self._next_id, self._generation, name, deepcopy(payload))
+        copied_payload = (
+            payload
+            if payload is None or isinstance(payload, (str, int, float, bool))
+            else deepcopy(payload)
+        )
+        command = Command(self._next_id, self._generation, name, copied_payload)
         try:
             self._cmd_queue.put_nowait(command)
         except (OSError, ValueError, queue.Full) as exc:
@@ -332,7 +362,7 @@ class InferenceWorker(QObject):
         self._submit("touch_time")
 
     def fail(self, message: str) -> None:
-        """停止派发和轮询，保留故障状态供用户手动恢复。
+        """停止派发和轮询，并通知仍存活的子进程退出释放显存与 CPU，保留故障状态供手动恢复。
 
         Args:
             message: 显示给用户的故障原因。
@@ -342,12 +372,17 @@ class InferenceWorker(QObject):
         self._poll_timer.stop()
         self._stop_reader()
         self._pending.clear()
+        if self._process is not None and self._process.is_alive() and self._cmd_queue is not None:
+            try:
+                self._cmd_queue.put_nowait(None)
+            except (OSError, ValueError, queue.Full):
+                pass
         self._set_state("failed")
         self.finished.emit()
         self.error.emit(message)
 
     def _next_response(self) -> Response | None:
-        """优先取出事件收件箱中的回执，同时兼容直接写入结果队列的单测路径。
+        """优先取出事件收件箱中的回执；仅在未启动收件线程时直读结果队列，保证严格 FIFO。
 
         Returns:
             下一条待处理回执；当前为空时返回 None。
@@ -363,7 +398,7 @@ class InferenceWorker(QObject):
                 if isinstance(item, Exception):
                     raise item
                 return item
-        if self._result_queue is None:
+        if self._reader_thread is not None or self._result_queue is None:
             return None
         try:
             return self._result_queue.get_nowait()

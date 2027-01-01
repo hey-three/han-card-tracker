@@ -72,6 +72,8 @@ def resolve_resource_dir(base_dir: str) -> str:
 def scan_model_dirs(weights_dir: str) -> list[str]:
     """扫描权重目录下包含 ``best.pt`` 的子目录名并按字典序返回。
 
+    使用 ``os.scandir`` 复用目录项属性，减少额外文件系统元数据查询。
+
     Args:
         weights_dir: 权重根目录路径（通常为 ``yolo/weights``）。
 
@@ -79,12 +81,14 @@ def scan_model_dirs(weights_dir: str) -> list[str]:
         有序模型目录名列表。
     """
     dirs: list[str] = []
-    if not os.path.isdir(weights_dir):
+    try:
+        with os.scandir(weights_dir) as entries:
+            for entry in entries:
+                if entry.is_dir() and os.path.isfile(os.path.join(entry.path, "best.pt")):
+                    dirs.append(entry.name)
+    except OSError:
         return dirs
-    for name in sorted(os.listdir(weights_dir)):
-        sub = os.path.join(weights_dir, name)
-        if os.path.isdir(sub) and os.path.isfile(os.path.join(sub, "best.pt")):
-            dirs.append(name)
+    dirs.sort()
     return dirs
 
 

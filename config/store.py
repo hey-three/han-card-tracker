@@ -4,8 +4,12 @@ from collections.abc import Mapping
 from pathlib import Path
 import os
 import tempfile
+import time
 
 import yaml
+
+# Windows 杀软/索引瞬态占用导致的错误码（ACCESS_DENIED / SHARING_VIOLATION / LOCK_VIOLATION）
+_TRANSIENT_WINERRORS = frozenset((5, 32, 33))
 
 
 def read_config(path: str) -> dict[str, object]:
@@ -34,27 +38,37 @@ def read_config(path: str) -> dict[str, object]:
 
 
 def write_config(path: str, values: Mapping[str, object]) -> None:
-    """先写同目录临时文件，再原子替换配置。
+    """先确保目录存在并写同目录临时文件，再原子替换配置（兼容 Windows 瞬态占用短重试）。
 
     Args:
-        path: 目标路径，其父目录必须存在。
+        path: 目标路径；父目录缺失时自动创建。
         values: 完整配置内容。
 
     Raises:
         OSError: 创建、写入或替换失败；原文件在替换前保持完整。
         yaml.YAMLError: 配置包含不能序列化的值。
     """
+    parent = Path(path).parent
+    parent.mkdir(parents=True, exist_ok=True)
     temporary: str | None = None
     try:
         with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=Path(path).parent,
+            mode="w", encoding="utf-8", dir=parent,
             prefix=".config-", suffix=".tmp", delete=False,
         ) as stream:
             temporary = stream.name
             yaml.safe_dump(dict(values), stream, allow_unicode=True, sort_keys=False)
             stream.flush()
             os.fsync(stream.fileno())
-        os.replace(temporary, path)
+        for attempt in range(3):
+            try:
+                os.replace(temporary, path)
+                break
+            except OSError as exc:
+                if getattr(exc, "winerror", None) in _TRANSIENT_WINERRORS and attempt < 2:
+                    time.sleep(0.02 * (attempt + 1))
+                    continue
+                raise
     finally:
         if temporary is not None and os.path.exists(temporary):
             os.unlink(temporary)

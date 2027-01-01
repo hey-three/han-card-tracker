@@ -114,7 +114,10 @@ class ProcessTests(unittest.TestCase):
         self.assertEqual(response.remain_cards, {"A": 1})
         self.assertEqual(response.zone_cards, {"left": [["A"]]})
         self.assertEqual(response.performance, {"pipeline_ms": 15.})
-        self.assertEqual(results.get_nowait().request_id, 2)
+        reset_resp = results.get_nowait()
+        self.assertEqual(reset_resp.request_id, 2)
+        self.assertIsNotNone(reset_resp.diagnostic_status)
+        self.assertTrue(results.empty())
 
 
 if __name__ == "__main__":

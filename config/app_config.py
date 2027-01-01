@@ -42,8 +42,7 @@ DEFAULT_FALLBACK_LAYOUTS: dict[str, dict[str, object]] = {
     }
 }
 
-# YAML 键名 / 大写运行属性名 与 AppConfig 字段名一致映射
-_KEY_TO_FIELD: dict[str, str] = {key: key for key in SETTING_FIELDS}
+# 大写运行属性名到 AppConfig 字段名映射
 _ATTR_TO_KEY: dict[str, str] = {attr: key for key, (attr, _) in SETTING_FIELDS.items()}
 
 
@@ -206,6 +205,10 @@ class AppConfig:
     ) -> AppConfig:
         """从 YAML 原始字典解析并校验构造不可变 ``AppConfig``。
 
+        所有标量设置均复用 ``validate_setting`` 统一校验；单个字段值非法时自动安全
+        回退该字段默认值并打印提示（不修改磁盘原文件），防止异常配置导致启动闪退或
+        定时器跑飞。
+
         Args:
             raw: 原始 YAML 配置字典。
             weights_dir: 本地模型权重目录（用于解析启动模型与权重路径）。
@@ -213,11 +216,8 @@ class AppConfig:
 
         Returns:
             已校验并规范化后的 ``AppConfig`` 实例。
-
-        Raises:
-            TypeError: 关键配置项类型非法。
-            ValueError: 关键配置项取值越界。
         """
+        defaults = cls()
         raw_model = raw.get("yolo_model_name")
         model_name = select_startup_model(raw_model if isinstance(raw_model, str) or raw_model is None else None, weights_dir)
         model_path = resolve_model_path(model_name, weights_dir)
@@ -233,57 +233,38 @@ class AppConfig:
         else:
             current_layout = None
 
-        ref_limit = raw.get("layout_reference_limit", 10)
-        if type(ref_limit) is not int:
-            raise TypeError("layout_reference_limit 必须是 int")
-        if not 5 <= ref_limit <= 15:
-            raise ValueError("layout_reference_limit 必须在 5 到 15 之间")
-
-        arrangement = raw.get("panel_arrangement", "vertical")
-        if not isinstance(arrangement, str):
-            raise TypeError("panel_arrangement 必须是字符串")
-        if arrangement not in ("vertical", "horizontal"):
-            raise ValueError("panel_arrangement 必须是 vertical 或 horizontal")
-
-        raw_trigger = raw.get("opening_trigger", "bottom_only")
-        if not isinstance(raw_trigger, str):
-            raise TypeError("opening_trigger 必须是字符串")
-        if raw_trigger == "bottom_or_hand":
-            raw_trigger = "hand_only"
-        if raw_trigger not in ("bottom_only", "hand_only"):
-            raise ValueError("opening_trigger 必须是 bottom_only 或 hand_only")
-
         raw_last = raw.get("last_layouts", {})
         last_layouts = dict(raw_last) if isinstance(raw_last, Mapping) else {}
 
-        device_choice = "cpu" if cpu_only_build else str(raw.get("device_choice", "cuda"))
+        parsed: dict[str, object] = {
+            "yolo_model_name": model_name,
+            "yolo_model_path": model_path,
+            "current_layout": current_layout,
+            "window_layouts": layouts,
+            "last_layouts": last_layouts,
+        }
+        for key, (_, expected_type) in SETTING_FIELDS.items():
+            if key == "yolo_model_name":
+                continue
+            default_val = getattr(defaults, key)
+            if key == "device_choice" and cpu_only_build:
+                parsed[key] = "cpu"
+                continue
+            if key not in raw:
+                parsed[key] = default_val
+                continue
+            candidate = raw[key]
+            if key == "opening_trigger" and candidate == "bottom_or_hand":
+                candidate = "hand_only"
+            try:
+                _validate_setting_value(key, candidate, cpu_only_build=cpu_only_build)
+            except (TypeError, ValueError) as exc:
+                print(f"[配置加载] 字段 {key} 值非法（{exc}），已回退默认值 {default_val!r}")
+                parsed[key] = default_val
+            else:
+                parsed[key] = float(cast(float, candidate)) if expected_type is float else candidate
 
-        return cls(
-            yolo_model_name=model_name,
-            yolo_model_path=model_path,
-            reset_time=float(cast(float, raw.get("reset_time", 3.5))),
-            detect_interval_sec=float(cast(float, raw.get("detect_interval_sec", 0.2))),
-            yolo_confidence_threshold=float(cast(float, raw.get("yolo_confidence_threshold", 0.6))),
-            yolo_iou_threshold=float(cast(float, raw.get("yolo_iou_threshold", 0.45))),
-            frame_length=int(cast(int, raw.get("frame_length", 3))),
-            device_choice=device_choice,
-            debug_mode=bool(raw.get("debug_mode", True)),
-            show_current_screenshot=bool(raw.get("show_current_screenshot", False)),
-            layout_reference_limit=ref_limit,
-            full_diagnostics=bool(raw.get("full_diagnostics", False)),
-            diagnostic_disk_gib=float(cast(float, raw.get("diagnostic_disk_gib", 1.0))),
-            show_layout_status=bool(raw.get("show_layout_status", True)),
-            show_timing=bool(raw.get("show_timing", True)),
-            skip_launcher=bool(raw.get("skip_launcher", False)),
-            packed_inference=bool(raw.get("packed_inference", True)),
-            always_on_top=bool(raw.get("always_on_top", False)),
-            show_played_cards=bool(raw.get("show_played_cards", True)),
-            panel_arrangement=arrangement,
-            opening_trigger=raw_trigger,
-            current_layout=current_layout,
-            window_layouts=layouts,
-            last_layouts=last_layouts,
-        )
+        return cls(**parsed)  # type: ignore[arg-type]
 
 
 class ConfigStore:
@@ -538,16 +519,26 @@ class ConfigStore:
         """导出可传入新推理子进程的独立运行配置快照。"""
         return self._current.to_runtime_snapshot(self._layout_regions)
 
-    def _persist_updates(self, updates: Mapping[str, object]) -> None:
-        """若绑定了磁盘文件，则以临时文件加原子替换写入指定键值。
+    def _read_disk_source(self) -> dict[str, object]:
+        """读取绑定配置文件的当前原始字典；纯内存模式返回空字典。"""
+        return read_config(self._config_path) if self._config_path is not None else {}
+
+    def _write_disk_updates(
+        self,
+        updates: Mapping[str, object],
+        *,
+        base_config: dict[str, object] | None = None,
+    ) -> None:
+        """若绑定了磁盘文件，则在单次读-改-写周期内原子落盘指定键值。
 
         Args:
             updates: 待持久化写入的 YAML 键值字典。
+            base_config: 可选已读取的原始磁盘字典，传入时复用而不再重复读盘。
         """
         if self._config_path is None:
             return
-        cfg = read_config(self._config_path)
-        cfg.update(deepcopy(dict(updates)))
+        cfg = dict(base_config) if base_config is not None else read_config(self._config_path)
+        cfg.update(updates)
         write_config(self._config_path, cfg)
 
     def update_setting(self, key: str, value: object) -> AppConfig:
@@ -567,8 +558,8 @@ class ConfigStore:
             yaml.YAMLError: 序列化失败。
         """
         self.validate_setting(key, value)
-        self._persist_updates({key: value})
-        field_updates: dict[str, object] = {_KEY_TO_FIELD[key]: deepcopy(value)}
+        self._write_disk_updates({key: value})
+        field_updates: dict[str, object] = {key: deepcopy(value)}
         if key == "yolo_model_name":
             field_updates["yolo_model_path"] = resolve_model_path(cast(str, value) or None, self._weights_dir)
         return self._publish(replace(self._current, **field_updates))
@@ -624,12 +615,13 @@ class ConfigStore:
         """
         if layout_name not in self._current.window_layouts:
             raise ValueError(f"布局不存在: {layout_name}")
-        source = read_config(self._config_path) if self._config_path is not None else {
+        disk_cfg = self._read_disk_source() if self._config_path is not None else None
+        source = disk_cfg if disk_cfg is not None else {
             "current_layout": self._current.current_layout,
             "last_layouts": dict(self._current.last_layouts),
         }
         selection = self._layout_selection_values(layout_name, self._current.window_layouts, source)
-        self._persist_updates(selection)
+        self._write_disk_updates(selection, base_config=disk_cfg)
         return self._publish(replace(
             self._current,
             current_layout=cast(str, selection["current_layout"]),
@@ -666,7 +658,8 @@ class ConfigStore:
         if not layout_name.strip():
             raise ValueError("布局名称不能为空")
         layout = self.validate_layout({"window_title": window_title, "layout": layout_dict, "mode": mode})
-        source = read_config(self._config_path) if self._config_path is not None else {}
+        disk_cfg = self._read_disk_source() if self._config_path is not None else None
+        source = disk_cfg if disk_cfg is not None else {}
         layouts = deepcopy(source.get("window_layouts", dict(self._current.window_layouts)))
         if not isinstance(layouts, dict):
             raise ValueError("配置中的 window_layouts 必须是字典")
@@ -679,7 +672,7 @@ class ConfigStore:
             updates.update(selection)
             new_current = cast(str, selection["current_layout"])
             new_last = dict(cast(Mapping[str, str], selection["last_layouts"]))
-        self._persist_updates(updates)
+        self._write_disk_updates(updates, base_config=disk_cfg)
         return self._publish(replace(
             self._current,
             window_layouts=layouts,
@@ -700,7 +693,8 @@ class ConfigStore:
             ValueError: 布局不存在、仅剩一个布局或配置损坏。
             OSError: 文件读写失败。
         """
-        source = read_config(self._config_path) if self._config_path is not None else {}
+        disk_cfg = self._read_disk_source() if self._config_path is not None else None
+        source = disk_cfg if disk_cfg is not None else {}
         layouts = deepcopy(source.get("window_layouts", dict(self._current.window_layouts)))
         if not isinstance(layouts, dict) or layout_name not in layouts:
             raise ValueError(f"布局不存在: {layout_name}")
@@ -713,7 +707,7 @@ class ConfigStore:
         selection = self._layout_selection_values(current, layouts, source)
         updates = dict(selection)
         updates["window_layouts"] = layouts
-        self._persist_updates(updates)
+        self._write_disk_updates(updates, base_config=disk_cfg)
         new_cfg = self._publish(replace(
             self._current,
             window_layouts=layouts,

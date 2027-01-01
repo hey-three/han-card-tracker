@@ -3,13 +3,24 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from copy import deepcopy
 from multiprocessing.queues import Queue
 import queue
 import traceback
 
 from core.inference_protocol import Command, Response
 from core.diagnostics import DiagnosticRecorder
+
+
+def _copy_zone_cards(zones: Mapping[str, list[list[str]]]) -> dict[str, list[list[str]]]:
+    """轻量复制三家出牌记录结构，避免逐帧通用 ``deepcopy`` 的哈希表与分发开销。
+
+    Args:
+        zones: 各区域已确认出牌历史字典。
+
+    Returns:
+        完全独立的嵌套列表副本。
+    """
+    return {zone: [list(play) for play in plays] for zone, plays in zones.items()}
 
 
 def run_controller_loop(
@@ -28,14 +39,14 @@ def run_controller_loop(
     controller = None
 
     def notify(status: dict[str, object]) -> None:
-        """后台仅向队列发送纯数据，不能触碰Qt。
+        """后台以非阻塞方式向队列发送纯数据，不触碰 Qt 也不阻塞退出。
 
         Args:
             status: 诊断状态副本。
         """
         try:
-            result_queue.put(Response('diagnostic', diagnostic_status=status))
-        except (OSError, ValueError):
+            result_queue.put_nowait(Response('diagnostic', diagnostic_status=status))
+        except (OSError, ValueError, queue.Full):
             pass
 
     try:
@@ -70,23 +81,28 @@ def run_controller_loop(
                     controller.request_context = (command.request_id, command.generation)
                     remain, zones, elapsed = controller.detect()
                     performance = getattr(controller, "last_performance", None)
-                    # multiprocessing.Queue 延迟序列化；复制以免下一命令修改同一对象。
+                    regions = controller.last_screenshot_regions
+                    # multiprocessing.Queue 延迟序列化；轻量拷贝以免下一命令修改同一容器。
                     response = Response(
                         "ok", command.request_id, command.generation,
-                        deepcopy(remain), deepcopy(zones), elapsed,
+                        dict(remain), _copy_zone_cards(zones), elapsed,
                         layout_status=controller.layout_status,
                         screenshot_jpeg=controller.last_screenshot_jpeg,
-                        screenshot_regions=deepcopy(controller.last_screenshot_regions),
-                        performance=deepcopy(performance) if isinstance(performance, dict) else None,
+                        screenshot_regions=dict(regions) if isinstance(regions, Mapping) else None,
+                        performance=dict(performance) if isinstance(performance, dict) else None,
                         diagnostic_status=recorder.status(),
                     )
                 else:
                     controller.execute_command(command.name, command.payload)
-                    response = Response("ok", command.request_id, command.generation)
+                    response = Response(
+                        "ok", command.request_id, command.generation,
+                        diagnostic_status=recorder.status(),
+                    )
             except Exception:
                 response = Response(
                     "error", command.request_id, command.generation,
                     error=traceback.format_exc(),
+                    diagnostic_status=recorder.status(),
                 )
             if response.status == 'error':
                 recorder.daily.write('command_failed', name=command.name, request_id=command.request_id,
@@ -94,10 +110,8 @@ def run_controller_loop(
             elif command.name != 'detect':
                 recorder.daily.write('command_applied', name=command.name, request_id=command.request_id,
                                      generation=command.generation)
-            # 诊断通知独立，不解锁任何未完成的设置或检测请求。
+            # 诊断状态已随单条回执捎带回传，无需再额外发第二条 IPC 消息。
             result_queue.put(response)
-            if command.name != 'detect' or response.status == 'error':
-                notify(recorder.status())
 
     finally:
         if controller is not None and hasattr(controller, 'stop_frame_buffer'):

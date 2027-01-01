@@ -4,8 +4,8 @@
 所有运行期可变用户偏好已收拢至 ``config.app_config.AppConfig`` 与
 ``config.app_config.ConfigStore``，本模块仅保留：
 - 静态目录路径与游戏规则常量（不可变领域数据）；
-- 进程级默认 ``ConfigStore`` 访问入口 ``get_store()`` / ``get_config()``；
-- 常用选项常量与布局校验辅助的便捷导出。
+- 进程级默认 ``ConfigStore`` 访问入口 ``get_store()`` / ``get_config()`` 与工厂函数；
+- 布局校验辅助 ``validate_layout()``。
 """
 
 from __future__ import annotations
@@ -16,37 +16,11 @@ import sys
 
 import yaml
 
-from config.app_config import AppConfig, ConfigStore, PLACEHOLDER_LAYOUT_NAME
-from config.options import (
-    CONFIDENCE_ITEMS,
-    CONFIDENCE_OPTIONS,
-    CONFIDENCE_TEXT_OPTIONS,
-    DEVICE_OPTIONS,
-    FRAME_LENGTH_ITEMS,
-    FRAME_LENGTH_OPTIONS,
-    FRAME_LENGTH_TEXT_OPTIONS,
-    INTERVAL_ITEMS,
-    INTERVAL_TEXT_OPTIONS,
-    INTERVAL_VALUES,
-    LAYOUT_REFERENCE_LIMIT_ITEMS,
-    LAYOUT_REFERENCE_LIMIT_OPTIONS,
-    LAYOUT_REFERENCE_LIMIT_TEXT_OPTIONS,
-    MANUAL_INFERENCE_OPTIONS,
-    OPENING_TRIGGER_OPTIONS,
-    PANEL_ARRANGEMENT_OPTIONS,
-    RESET_TIME_ITEMS,
-    RESET_TIME_OPTIONS,
-    RESET_TIME_TEXT_OPTIONS,
-    nearest_numeric_index,
-)
+from config.app_config import AppConfig, ConfigStore
 from config.paths import (
     ensure_runtime_config_exists,
-    looks_like_resource_root as _looks_like_resource_root,
     resolve_base_dir,
-    resolve_model_path,
     resolve_resource_dir,
-    scan_model_dirs,
-    select_startup_model,
 )
 from config.validation import LayoutConfig, validate_layout as _validate_layout_with_regions
 
@@ -54,14 +28,7 @@ CPU_ONLY_BUILD = bool(getattr(sys, "_han_cpu_only", False))
 
 # ==================== 静态路径常量 ====================
 BASE_DIR = resolve_base_dir(__file__)
-
-
-def _resolve_resource_dir() -> str:
-    """解析只读资源根目录（兼容冻结环境 ``_internal`` 与单测目录切换）。"""
-    return resolve_resource_dir(BASE_DIR)
-
-
-RESOURCE_DIR = _resolve_resource_dir()
+RESOURCE_DIR = resolve_resource_dir(BASE_DIR)
 CONFIG_PATH = os.path.join(BASE_DIR, "config", "config.yaml")
 DEFAULT_CONFIG_PATH = os.path.join(RESOURCE_DIR, "config", "config.yaml")
 YOLO_WEIGHTS_DIR = os.path.join(RESOURCE_DIR, "yolo", "weights")
@@ -234,15 +201,18 @@ def create_runtime_store(
     )
 
 
-# 进程级默认配置管家（由 main.py 获取并显式注入给 UI 与 Worker）
-_DEFAULT_STORE: ConfigStore = create_file_store()
+# 进程级默认配置管家（按需懒加载，避免推理子进程或隔离单测仅导入本模块就白读磁盘配置）
+_DEFAULT_STORE: ConfigStore | None = None
 
 
 def get_store() -> ConfigStore:
-    """返回当前进程的默认 ``ConfigStore`` 实例。"""
+    """返回当前进程的默认 ``ConfigStore`` 实例，首次访问时按需加载磁盘配置。"""
+    global _DEFAULT_STORE
+    if _DEFAULT_STORE is None:
+        _DEFAULT_STORE = create_file_store()
     return _DEFAULT_STORE
 
 
 def get_config() -> AppConfig:
     """返回当前进程默认 ``ConfigStore`` 中的最新只读 ``AppConfig`` 快照。"""
-    return _DEFAULT_STORE.current
+    return get_store().current

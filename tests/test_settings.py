@@ -250,6 +250,65 @@ class SettingsTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             settings.create_runtime_store(snap_bad)
 
+    def test_layout_persistence_reads_disk_only_once_per_operation(self) -> None:
+        """保存、切换、删除布局每次仅读盘一次，消除二次重复读盘。"""
+        existing = next(iter(self.store.current.window_layouts.values()))
+        with patch("config.app_config.read_config", wraps=read_config) as spy_read:
+            self.store.save_window_layout("单次读盘测试", "Game", existing["layout"])
+            self.assertEqual(spy_read.call_count, 1)
+            spy_read.reset_mock()
+            self.store.save_current_layout("单次读盘测试")
+            self.assertEqual(spy_read.call_count, 1)
+            spy_read.reset_mock()
+            self.store.delete_window_layout("单次读盘测试")
+            self.assertEqual(spy_read.call_count, 1)
+
+    def test_invalid_scalar_fields_on_startup_fallback_safely_without_crashing(self) -> None:
+        """启动配置中存在非法标量字段时，逐项安全回退默认值而不崩溃，且不改写原文件。"""
+        raw_text = (
+            "frame_length: 0\n"
+            "detect_interval_sec: -0.5\n"
+            "panel_arrangement: invalid_mode\n"
+            "layout_reference_limit: 99\n"
+            "opening_trigger: bottom_or_hand\n"
+            "device_choice: gpu\n"
+        )
+        self.path.write_text(raw_text, encoding="utf-8")
+        with patch("builtins.print"):
+            loaded = settings.create_file_store(str(self.path), default_config_path=str(self.path))
+        cfg = loaded.current
+        self.assertEqual(cfg.frame_length, 3)
+        self.assertEqual(cfg.detect_interval_sec, 0.2)
+        self.assertEqual(cfg.panel_arrangement, "vertical")
+        self.assertEqual(cfg.layout_reference_limit, 10)
+        self.assertEqual(cfg.opening_trigger, "hand_only")
+        self.assertEqual(cfg.device_choice, "cuda")
+        self.assertEqual(self.path.read_text(encoding="utf-8"), raw_text)
+
+    def test_write_config_creates_missing_parent_and_retries_transient_winerror(self) -> None:
+        """保存配置时父目录缺失自动创建，遇 Windows 瞬态锁文件错误自动短重试成功。"""
+        from config.store import write_config
+
+        nested = self.directory / "new_subdir" / "config.yaml"
+        write_config(str(nested), {"frame_length": 4})
+        self.assertEqual(read_config(str(nested)), {"frame_length": 4})
+
+        transient = PermissionError("sharing violation")
+        transient.winerror = 32  # type: ignore[attr-defined]
+        real_replace = __import__("os").replace
+        calls = {"n": 0}
+
+        def flaky_replace(src: str, dst: str) -> None:
+            calls["n"] += 1
+            if calls["n"] < 2:
+                raise transient
+            real_replace(src, dst)
+
+        with patch("config.store.os.replace", side_effect=flaky_replace), patch("config.store.time.sleep"):
+            write_config(str(nested), {"frame_length": 5})
+        self.assertEqual(calls["n"], 2)
+        self.assertEqual(read_config(str(nested)), {"frame_length": 5})
+
 
 if __name__ == "__main__":
     unittest.main()

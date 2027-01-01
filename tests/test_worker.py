@@ -257,6 +257,40 @@ class WorkerTests(unittest.TestCase):
         self.results.assert_called_once_with({"A": 3}, {}, 12.5)
         self.finished.assert_called_once()
 
+    def test_fail_signals_live_child_to_exit_and_restart_skips_stopped_flash(self) -> None:
+        """故障时向存活子进程发送退出哨兵，重启时不先闪现 stopped 状态。"""
+        states: list[str] = []
+        self.worker.state_changed.connect(states.append)
+        self.worker.fail("disk write failed")
+        self.assertIsNone(self.worker._cmd_queue.get_nowait())
+        self.assertEqual(states, ["failed"])
+
+        self.worker._process.is_alive.return_value = False
+        process = Mock()
+        process.is_alive.return_value = True
+        channels = [
+            Mock(wraps=queue.Queue(), cancel_join_thread=Mock(), close=Mock()),
+            Mock(wraps=queue.Queue(), cancel_join_thread=Mock(), close=Mock()),
+        ]
+        states.clear()
+        with patch("core.inference_process.mp.Process", return_value=process), patch(
+            "core.inference_process.mp.Queue", side_effect=channels,
+        ):
+            self.worker.restart()
+        self.assertEqual(states, ["starting"])
+
+    def test_next_response_does_not_bypass_active_reader_thread(self) -> None:
+        """收件线程在岗时主线程不直读 result_queue，避免与收件线程抢读导致消息插队。"""
+        self.worker._reader_thread = Mock()
+        self.worker._result_queue.put(Response("ok", 1, 0))
+        self.assertIsNone(self.worker._next_response())
+        # 收件箱中按顺序投递的消息可正常消费
+        self.worker._inbox.append(Response("ok", 9, 0))
+        item = self.worker._next_response()
+        self.assertIsNotNone(item)
+        assert item is not None
+        self.assertEqual(item.request_id, 9)
+
 
 if __name__ == "__main__":
     unittest.main()
